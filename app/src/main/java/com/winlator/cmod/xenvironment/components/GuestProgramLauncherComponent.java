@@ -566,12 +566,16 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         // which hid the winex11 / XOpenDisplay failure from fd49-r3's run).
         String previousWineDebug = execEnvVars.get("WINEDEBUG");
         execEnvVars.put("WINEDEBUG", "-all,err+all,+winediag,+x11drv,+loaddll,+seh");
+        // fd49-r6: let libapi28compat write Wine-process probes (DISPLAY/TMPDIR/connect/XOpenDisplay) here.
+        execEnvVars.put("WL_DIAG_FILE", com.winlator.cmod.core.DiagLog.getPath());
         com.winlator.cmod.core.DiagLog.i("LudashiX11", "Guest command: " + command);
         com.winlator.cmod.core.DiagLog.i("LudashiX11", "Guest env: DISPLAY=" + execEnvVars.get("DISPLAY")
                 + " WINEPREFIX=" + execEnvVars.get("WINEPREFIX")
                 + " previousWINEDEBUG=" + previousWineDebug
                 + " WINEDEBUG=" + execEnvVars.get("WINEDEBUG")
                 + " TMPDIR=" + execEnvVars.get("TMPDIR")
+                + " LD_LIBRARY_PATH=" + execEnvVars.get("LD_LIBRARY_PATH")
+                + " WL_DIAG_FILE=" + execEnvVars.get("WL_DIAG_FILE")
                 + " WINLOADER=" + execEnvVars.get("WINLOADER")
                 + " WINE_FORCE_SSBS=" + execEnvVars.get("WINE_FORCE_SSBS")
                 + " LD_PRELOAD=" + execEnvVars.get("LD_PRELOAD"));

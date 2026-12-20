@@ -1,3 +1,9 @@
+LIBC {
+  global:
+    connect;
+    XOpenDisplay;
+};
+
 LIBC_P {
   global:
     posix_spawn;

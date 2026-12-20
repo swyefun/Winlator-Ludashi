@@ -124,9 +124,10 @@ public final class DiagLog {
     private static String readTrim(File f, int max) {
         try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
             byte[] buf = new byte[max];
-            int n = in.read(buf);
-            if (n <= 0) return "";
-            return new String(buf, 0, n, "UTF-8");
+            int total = 0, n;
+            while (total < max && (n = in.read(buf, total, max - total)) > 0) total += n;
+            if (total <= 0) return "";
+            return new String(buf, 0, total, "UTF-8");
         } catch (Throwable t) {
             return "";
         }

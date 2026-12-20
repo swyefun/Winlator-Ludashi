@@ -23,15 +23,117 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <dlfcn.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <android/log.h>
 
 #define TAG "API28COMPAT"
+
+static void wine_probe_log(const char *fmt, ...);
 
 __attribute__((constructor))
 static void api28_compat_ctor(void)
 {
     __android_log_print(ANDROID_LOG_INFO, TAG,
                         "loaded: posix_spawn/file_actions/getrandom/memfd_create shim active");
+    const char *disp = getenv("DISPLAY");
+    const char *tmp = getenv("TMPDIR");
+    wine_probe_log("ctor uid=%d DISPLAY=%s TMPDIR=%s", (int)getuid(),
+                   disp ? disp : "(null)", tmp ? tmp : "(null)");
+}
+
+
+/* fd49-r6: file-logged probes for Wine X11/socket troubleshooting. */
+static void wine_probe_log(const char *fmt, ...)
+{
+    const char *path = getenv("WL_DIAG_FILE");
+    if (!path || !*path) return;
+    char line[1024];
+    int n = snprintf(line, sizeof(line), "I/WineProbe[%d]: ", getpid());
+    if (n < 0 || (size_t)n >= sizeof(line)) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int m = vsnprintf(line + n, sizeof(line) - (size_t)n, fmt, ap);
+    va_end(ap);
+    if (m < 0) return;
+    size_t total = (size_t)n + (size_t)m;
+    if (total >= sizeof(line) - 1) total = sizeof(line) - 2;
+    line[total++] = '\n';
+    int fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0666);
+    if (fd >= 0) {
+        ssize_t ignored = write(fd, line, total);
+        (void)ignored;
+        close(fd);
+    }
+}
+
+static long probe_syscall3(long n, long a1, long a2, long a3)
+{
+#if defined(__aarch64__)
+    register long x8 __asm__("x8") = n;
+    register long x0 __asm__("x0") = a1;
+    register long x1 __asm__("x1") = a2;
+    register long x2 __asm__("x2") = a3;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory", "cc");
+    return x0;
+#else
+    return syscall(n, a1, a2, a3);
+#endif
+}
+
+#ifndef __NR_connect
+#if defined(__aarch64__)
+#define __NR_connect 203
+#else
+#define __NR_connect 362
+#endif
+#endif
+
+int connect(int fd, const struct sockaddr *addr, socklen_t len)
+{
+    int saved = errno;
+    long r = probe_syscall3(__NR_connect, (long)fd, (long)addr, (long)len);
+    int err = r < 0 ? (int)-r : 0;
+    if (addr && addr->sa_family == AF_UNIX && len > (socklen_t)offsetof(struct sockaddr_un, sun_path)) {
+        const struct sockaddr_un *un = (const struct sockaddr_un *)addr;
+        char path[160];
+        size_t max = len - offsetof(struct sockaddr_un, sun_path);
+        if (max >= sizeof(path)) max = sizeof(path) - 1;
+        memcpy(path, un->sun_path, max);
+        path[max] = 0;
+        if (un->sun_path[0] == '\0') path[0] = '@';
+        const char *disp = getenv("DISPLAY");
+        const char *tmp = getenv("TMPDIR");
+        if (strstr(path, "X11") || strstr(path, "X0") || strstr(path, "x0") ||
+            (disp && strstr(disp, "X")))
+            wine_probe_log("connect(%s) -> %ld errno=%d DISPLAY=%s TMPDIR=%s", path, r, err,
+                           disp ? disp : "(null)", tmp ? tmp : "(null)");
+    }
+    if (r < 0) { errno = err; return -1; }
+    errno = saved;
+    return (int)r;
+}
+
+void *XOpenDisplay(const char *name)
+{
+    const char *disp = getenv("DISPLAY");
+    const char *tmp = getenv("TMPDIR");
+    wine_probe_log("XOpenDisplay(%s) DISPLAY=%s TMPDIR=%s", name ? name : "(null)",
+                   disp ? disp : "(null)", tmp ? tmp : "(null)");
+    static void *(*real_fn)(const char *);
+    if (!real_fn) real_fn = (void *(*)(const char *))dlsym(RTLD_NEXT, "XOpenDisplay");
+    if (!real_fn) {
+        wine_probe_log("XOpenDisplay real symbol not found");
+        errno = ELIBBAD;
+        return NULL;
+    }
+    errno = 0;
+    void *d = real_fn(name);
+    int err = errno;
+    wine_probe_log("XOpenDisplay(%s) -> %p errno=%d", name ? name : "(null)", d, err);
+    errno = err;
+    return d;
 }
 
 /* ------------------------------------------------------------------------- */

@@ -96,7 +96,7 @@ add_library(api28compat SHARED
 )
 
 target_compile_options(api28compat PRIVATE -Wall -Wextra)
-target_link_libraries(api28compat log)
+target_link_libraries(api28compat log dl)
 target_link_options(api28compat PRIVATE
         "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/winlator/api28_compat.map"
 )

@@ -149,6 +149,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                     if (startupTicks > 0 && (startupTicks % 100) == 0) {
                         com.winlator.cmod.core.DiagLog.dumpProcSnapshot("t=" + (startupTicks / 10) + "s");
                     }
+                    if (startupTicks == 20) probeX11Socket();
                 }
                 startupTicks++;
             }
@@ -262,6 +263,19 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         nativeStart(handle, socket, shm);
         started = true;
         post(startupCheck);
+    }
+    private void probeX11Socket() {
+        java.io.File sock = new java.io.File(getContext().getFilesDir(), "imagefs/usr/tmp/.X11-unix/X0");
+        android.net.LocalSocket s = new android.net.LocalSocket();
+        try {
+            s.setNamespace(android.net.LocalSocketNamespace.FILESYSTEM);
+            s.setPath(sock.getAbsolutePath());
+            s.connect();
+            com.winlator.cmod.core.DiagLog.i("LudashiX11", "LocalSocket self-probe connected path=" + sock.getAbsolutePath());
+            try { s.close(); } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            com.winlator.cmod.core.DiagLog.e("LudashiX11", "LocalSocket self-probe FAILED path=" + sock.getAbsolutePath(), t);
+        }
     }
     private synchronized void updateOptions() {
         if (handle == 0) return;
