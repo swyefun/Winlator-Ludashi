@@ -3,12 +3,7 @@ LIBC {
     connect;
     wconnec;
     XOpenDisplay;
-    wOpenDisplay;
-    wInitThreads;
     wetenv;
-    wcb_parse_display;
-    wcb_connect;
-    wcb_connect_to_display_with_auth_info;
 };
 
 LIBC_P {

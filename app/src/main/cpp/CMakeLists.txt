@@ -101,6 +101,14 @@ target_link_options(api28compat PRIVATE
         "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/winlator/api28_compat.map"
 )
 
+# fd49-r10: unversioned X11/xcb hook library (unversioned dynsym imports cannot bind
+# to libapi28compat.so's @@LIBC exports). Built WITHOUT a version script on purpose.
+add_library(x11hooks SHARED
+        winlator/x11_hooks.c
+)
+target_compile_options(x11hooks PRIVATE -Wall -Wextra -fvisibility=default)
+target_link_libraries(x11hooks log dl)
+
 # Keep the Pypetto DisplayX/EGL target above untouched.  The optional Vulkan
 # renderer is a separate JNI library so selecting it cannot change the native
 # presentation path used by DisplayX or EGL.

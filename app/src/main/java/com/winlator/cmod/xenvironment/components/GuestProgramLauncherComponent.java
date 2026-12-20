@@ -347,23 +347,57 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
     }
 
     private void patchWineX11Imports(File rootDir) {
-        // fd49-r9: intercept winex11.so's own X11 entry calls and libX11's getenv.
-        patchBinaryAscii(new File(rootDir, "usr/lib/libX11.so.6.4.0"), 0x210666L, "getenv", "wetenv");
-        String[] winex11Paths = {
+        // fd49-r9/r10: intercept winex11.so's own X11 entry calls and libX11's getenv.
+        // Patch every copy we can find (imagefs default location, opt/proton-*, contents/*).
+        java.util.List<File> winex11Files = new java.util.ArrayList<>();
+        for (String rel : new String[]{
                 "opt/proton-11.0-7-arm64ec/lib/wine/aarch64-unix/winex11.so",
-                "usr/lib/wine/aarch64-unix/winex11.so"
-        };
-        boolean patchedAny = false;
-        for (String rel : winex11Paths) {
+                "usr/lib/wine/aarch64-unix/winex11.so"}) {
             File wx = new File(rootDir, rel);
-            if (wx.exists()) {
-                patchedAny = true;
+            if (wx.exists()) winex11Files.add(wx);
+        }
+        File filesDir = rootDir.getParentFile();
+        if (filesDir != null) {
+            collectFilesNamed(new File(filesDir, "contents"), "winex11.so", winex11Files, 0);
+            collectFilesNamed(new File(filesDir, "contents"), "libX11.so.6.4.0", winex11Files, 0);
+        }
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (File wx : winex11Files) {
+            String abs = wx.getAbsolutePath();
+            if (!seen.add(abs)) continue;
+            String name = wx.getName();
+            com.winlator.cmod.core.DiagLog.i("LudashiX11", "patchWineX11: found " + abs);
+            if (name.equals("winex11.so")) {
                 patchBinaryAscii(wx, 0x3ddeL, "XOpenDisplay", "wOpenDisplay");
                 patchBinaryAscii(wx, 0x3e94L, "XInitThreads", "wInitThreads");
+            } else {
+                patchBinaryAscii(wx, 0x212671L, "xcb_parse_display", "wcb_parse_display");
+                patchBinaryAscii(wx, 0x212683L, "xcb_connect_to_display_with_auth_info", "wcb_connect_to_display_with_auth_info");
+                patchBinaryAscii(wx, 0x2126a9L, "xcb_connect", "wcb_connect");
+                patchBinaryAscii(wx, 0x210666L, "getenv", "wetenv");
             }
         }
-        if (!patchedAny) {
-            com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchWineX11Imports: winex11.so not found under " + rootDir.getAbsolutePath());
+        File defaultLibX11 = new File(rootDir, "usr/lib/libX11.so.6.4.0");
+        if (defaultLibX11.exists()) {
+            patchBinaryAscii(defaultLibX11, 0x212671L, "xcb_parse_display", "wcb_parse_display");
+            patchBinaryAscii(defaultLibX11, 0x212683L, "xcb_connect_to_display_with_auth_info", "wcb_connect_to_display_with_auth_info");
+            patchBinaryAscii(defaultLibX11, 0x2126a9L, "xcb_connect", "wcb_connect");
+            patchBinaryAscii(defaultLibX11, 0x210666L, "getenv", "wetenv");
+        } else {
+            com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchWineX11: default libX11 missing at " + defaultLibX11.getAbsolutePath());
+        }
+        if (winex11Files.isEmpty()) {
+            com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchWineX11: winex11.so not found under " + filesDir);
+        }
+    }
+
+    private void collectFilesNamed(File dir, String name, java.util.List<File> out, int depth) {
+        if (dir == null || depth > 7) return;
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        for (File f : list) {
+            if (f.isDirectory()) collectFilesNamed(f, name, out, depth + 1);
+            else if (f.getName().equals(name)) out.add(f);
         }
     }
 
@@ -526,6 +560,23 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         String ld_preload = "";
         String nativeLibDir = environment.getContext().getApplicationInfo().nativeLibraryDir;
 
+        // fd49-r10: unversioned X11/xcb hooks must be the FIRST definitions in the global group.
+        File x11HooksDest = new File(imageFs.getLibDir(), "libx11hooks.so");
+        File x11HooksSrc = new File(nativeLibDir, "libx11hooks.so");
+        try {
+            if (x11HooksSrc.exists()) {
+                FileUtils.copy(x11HooksSrc, x11HooksDest);
+                Log.d("GuestLauncher", "Copied libx11hooks.so to imagefs");
+            } else {
+                Log.e("GuestLauncher", "libx11hooks.so NOT FOUND in APK: " + x11HooksSrc.getAbsolutePath());
+            }
+        } catch (Exception e) {
+            Log.e("GuestLauncher", "Failed to copy libx11hooks.so: " + e.getMessage());
+        }
+        if (x11HooksDest.exists()) {
+            ld_preload = x11HooksDest.getAbsolutePath();
+        }
+
         // Android 8.1 (API 27) compat shim: Proton's ntdll.so/msv1_0.so reference
         // API 28 symbols (posix_spawn/getrandom) missing from API 27 libc.
         File api28CompatDest = new File(imageFs.getLibDir(), "libapi28compat.so");
@@ -542,7 +593,8 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
             e.printStackTrace();
         }
         if (api28CompatDest.exists()) {
-            ld_preload = api28CompatDest.getAbsolutePath();
+            if (!ld_preload.isEmpty()) ld_preload += ":";
+            ld_preload += api28CompatDest.getAbsolutePath();
         }
 
         if ((new File(imageFs.getLibDir(), "libandroid-sysvshm.so")).exists()){
