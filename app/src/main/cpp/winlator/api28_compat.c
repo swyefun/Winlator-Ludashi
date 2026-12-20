@@ -90,29 +90,35 @@ static long probe_syscall3(long n, long a1, long a2, long a3)
 #endif
 #endif
 
-int connect(int fd, const struct sockaddr *addr, socklen_t len)
+int wconnec(int fd, const struct sockaddr *addr, socklen_t len)
 {
     int saved = errno;
     long r = probe_syscall3(__NR_connect, (long)fd, (long)addr, (long)len);
     int err = r < 0 ? (int)-r : 0;
-    if (addr && addr->sa_family == AF_UNIX && len > (socklen_t)offsetof(struct sockaddr_un, sun_path)) {
-        const struct sockaddr_un *un = (const struct sockaddr_un *)addr;
+    const char *disp = getenv("DISPLAY");
+    const char *tmp = getenv("TMPDIR");
+    if (addr && addr->sa_family == AF_UNIX) {
         char path[160];
-        size_t max = len - offsetof(struct sockaddr_un, sun_path);
-        if (max >= sizeof(path)) max = sizeof(path) - 1;
-        memcpy(path, un->sun_path, max);
-        path[max] = 0;
-        if (un->sun_path[0] == '\0') path[0] = '@';
-        const char *disp = getenv("DISPLAY");
-        const char *tmp = getenv("TMPDIR");
-        if (strstr(path, "X11") || strstr(path, "X0") || strstr(path, "x0") ||
-            (disp && strstr(disp, "X")))
-            wine_probe_log("connect(%s) -> %ld errno=%d DISPLAY=%s TMPDIR=%s", path, r, err,
-                           disp ? disp : "(null)", tmp ? tmp : "(null)");
+        size_t plen = len > (socklen_t)offsetof(struct sockaddr_un, sun_path)
+                ? (size_t)(len - offsetof(struct sockaddr_un, sun_path)) : 0;
+        if (plen >= sizeof(path)) plen = sizeof(path) - 1;
+        if (plen > 0) memcpy(path, ((const struct sockaddr_un *)addr)->sun_path, plen);
+        path[plen] = 0;
+        if (plen > 0 && path[0] == '\0') path[0] = '@';
+        wine_probe_log("wconnec unix(%s) len=%u -> %ld errno=%d DISPLAY=%s TMPDIR=%s",
+                       path, (unsigned)len, r, err,
+                       disp ? disp : "(null)", tmp ? tmp : "(null)");
+    } else if (r < 0) {
+        wine_probe_log("wconnec family=%d -> %ld errno=%d", addr ? addr->sa_family : -1, r, err);
     }
     if (r < 0) { errno = err; return -1; }
     errno = saved;
     return (int)r;
+}
+
+int connect(int fd, const struct sockaddr *addr, socklen_t len)
+{
+    return wconnec(fd, addr, len);
 }
 
 void *XOpenDisplay(const char *name)

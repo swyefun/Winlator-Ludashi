@@ -339,6 +339,42 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
 
     public void setFEXCorePreset (String fexcorePreset) { this.fexcorePreset = fexcorePreset; }
 
+    private void patchLibxcbConnectSymbol(File rootDir) {
+        // fd49-r7: libxcb is pulled in by winex11.so with BIND_NOW inside its own dlopen group,
+        // so LD_PRELOAD cannot interpose its connect(). Rename the imported "connect" symbol in
+        // .dynstr to "wconnec" (same 8 bytes), which only exists in libapi28compat.so, so libxcb's
+        // socket connect goes through our logging wrapper.
+        try {
+            File f = new File(rootDir, "usr/lib/libxcb.so.1.1.0");
+            if (!f.exists() || !f.canWrite()) {
+                com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchLibxcb: missing/unwritable " + f.getAbsolutePath());
+                return;
+            }
+            byte[] oldName = "connect\0".getBytes("US-ASCII");
+            byte[] newName = "wconnec\0".getBytes("US-ASCII");
+            long off = 0x64c6L;
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "rw")) {
+                byte[] buf = new byte[8];
+                raf.seek(off);
+                raf.readFully(buf);
+                String cur = new String(buf, "US-ASCII");
+                if (java.util.Arrays.equals(buf, newName)) {
+                    com.winlator.cmod.core.DiagLog.i("LudashiX11", "patchLibxcb: already patched");
+                    return;
+                }
+                if (!java.util.Arrays.equals(buf, oldName)) {
+                    com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchLibxcb: unexpected bytes at 0x" + Long.toHexString(off) + ": " + cur);
+                    return;
+                }
+                raf.seek(off);
+                raf.write(newName);
+                com.winlator.cmod.core.DiagLog.i("LudashiX11", "patchLibxcb: connect -> wconnec OK");
+            }
+        } catch (Throwable t) {
+            com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchLibxcb failed", t);
+        }
+    }
+
     private int execGuestProgram() {
         Context context = environment.getContext();
         ImageFs imageFs = environment.getImageFs();
@@ -568,6 +604,7 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         execEnvVars.put("WINEDEBUG", "-all,err+all,+winediag,+x11drv,+loaddll,+seh");
         // fd49-r6: let libapi28compat write Wine-process probes (DISPLAY/TMPDIR/connect/XOpenDisplay) here.
         execEnvVars.put("WL_DIAG_FILE", com.winlator.cmod.core.DiagLog.getPath());
+        patchLibxcbConnectSymbol(rootDir);
         com.winlator.cmod.core.DiagLog.i("LudashiX11", "Guest command: " + command);
         com.winlator.cmod.core.DiagLog.i("LudashiX11", "Guest env: DISPLAY=" + execEnvVars.get("DISPLAY")
                 + " WINEPREFIX=" + execEnvVars.get("WINEPREFIX")

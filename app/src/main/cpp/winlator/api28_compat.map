@@ -1,6 +1,7 @@
 LIBC {
   global:
     connect;
+    wconnec;
     XOpenDisplay;
 };
 
