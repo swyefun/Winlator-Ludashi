@@ -63,18 +63,12 @@ jobs:
       - name: Download verified Gradle distribution with fallback
         run: bash .github/scripts/prepare-gradle.sh
 
-      - name: Generate local signing identity for this test build
+      - name: Use committed stable test signing identity
         run: |
           set -euo pipefail
-          pass="$(openssl rand -hex 16)"
-          echo "::add-mask::$pass"
-          keytool -genkeypair -noprompt -storetype PKCS12 \
-            -keystore "$RUNNER_TEMP/fd49.p12" \
-            -alias upstream -keyalg RSA -keysize 3072 -validity 10000 \
-            -dname 'CN=Winlator Ludashi Freedreno49' \
-            -storepass "$pass" -keypass "$pass"
-          echo "LUDASHI_KEYSTORE_PATH=$RUNNER_TEMP/fd49.p12" >> "$GITHUB_ENV"
-          echo "LUDASHI_STORE_PASSWORD=$pass" >> "$GITHUB_ENV"
+          test -f .github/fd49-test.p12
+          echo "LUDASHI_KEYSTORE_PATH=$GITHUB_WORKSPACE/.github/fd49-test.p12" >> "$GITHUB_ENV"
+          echo "LUDASHI_STORE_PASSWORD=fd49test" >> "$GITHUB_ENV"
 
       - name: Build release APK
         run: >-

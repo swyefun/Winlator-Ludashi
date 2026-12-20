@@ -422,13 +422,33 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         execEnvVars.put("WINE_NEW_NDIS", "1");
 
         String ld_preload = "";
+        String nativeLibDir = environment.getContext().getApplicationInfo().nativeLibraryDir;
+
+        // Android 8.1 (API 27) compat shim: Proton's ntdll.so/msv1_0.so reference
+        // API 28 symbols (posix_spawn/getrandom) missing from API 27 libc.
+        File api28CompatDest = new File(imageFs.getLibDir(), "libapi28compat.so");
+        File api28CompatSrc = new File(nativeLibDir, "libapi28compat.so");
+        try {
+            if (api28CompatSrc.exists()) {
+                FileUtils.copy(api28CompatSrc, api28CompatDest);
+                Log.d("GuestLauncher", "Copied libapi28compat.so to imagefs");
+            } else {
+                Log.e("GuestLauncher", "libapi28compat.so NOT FOUND in APK: " + api28CompatSrc.getAbsolutePath());
+            }
+        } catch (Exception e) {
+            Log.e("GuestLauncher", "Failed to copy libapi28compat.so: " + e.getMessage());
+            e.printStackTrace();
+        }
+        if (api28CompatDest.exists()) {
+            ld_preload = api28CompatDest.getAbsolutePath();
+        }
 
         if ((new File(imageFs.getLibDir(), "libandroid-sysvshm.so")).exists()){
-            ld_preload = imageFs.getLibDir() + "/libandroid-sysvshm.so";
+            if (!ld_preload.isEmpty()) ld_preload += ":";
+            ld_preload += imageFs.getLibDir() + "/libandroid-sysvshm.so";
         }
 
         File fakeinputDest = new File(imageFs.getLibDir(), "libfakeinput.so");
-        String nativeLibDir = environment.getContext().getApplicationInfo().nativeLibraryDir;
         File fakeinputSrc = new File(nativeLibDir, "libfakeinput.so");
 
         Log.d("GuestLauncher", "nativeLibDir: " + nativeLibDir);

@@ -1,0 +1,14 @@
+LIBC_P {
+  global:
+    posix_spawn;
+    posix_spawnp;
+    posix_spawn_file_actions_init;
+    posix_spawn_file_actions_destroy;
+    posix_spawn_file_actions_addopen;
+    posix_spawn_file_actions_addclose;
+    posix_spawn_file_actions_adddup2;
+    getrandom;
+    memfd_create;
+  local:
+    *;
+};

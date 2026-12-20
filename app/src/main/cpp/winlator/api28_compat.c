@@ -1,0 +1,426 @@
+/*
+ * API 28 compatibility shim for Android 8.1 (API 27).
+ *
+ * Proton 11's Wine ntdll.so / msv1_0.so are built against Android P (API 28)
+ * bionic and reference:
+ *   posix_spawn, posix_spawnp, posix_spawn_file_actions_* (version LIBC_P)
+ *   getrandom (version LIBC_P)
+ *   memfd_create (weak, API 30)
+ * None of these exist in Android 8.1's libc.so. This preload library provides
+ * them so Wine can start on API 27 devices such as vivo Y93.
+ */
+
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <android/log.h>
+
+#define TAG "API28COMPAT"
+
+__attribute__((constructor))
+static void api28_compat_ctor(void)
+{
+    __android_log_print(ANDROID_LOG_INFO, TAG,
+                        "loaded: posix_spawn/file_actions/getrandom/memfd_create shim active");
+}
+
+/* ------------------------------------------------------------------------- */
+/* posix_spawn_file_actions                                                   */
+/* Android's spawn.h defines posix_spawn_file_actions_t as an opaque pointer. */
+/* ------------------------------------------------------------------------- */
+
+enum compat_action_type {
+    COMPAT_ACTION_OPEN = 1,
+    COMPAT_ACTION_CLOSE = 2,
+    COMPAT_ACTION_DUP2 = 3,
+};
+
+struct compat_action {
+    enum compat_action_type type;
+    int fd;
+    int new_fd;
+    int flags;
+    mode_t mode;
+    char *path;
+    struct compat_action *next;
+};
+
+struct compat_file_actions {
+    struct compat_action *head;
+    struct compat_action *tail;
+};
+
+typedef struct compat_file_actions *posix_spawn_file_actions_t;
+typedef void *posix_spawnattr_t;
+
+static struct compat_action *compat_action_alloc(posix_spawn_file_actions_t actions,
+                                                 enum compat_action_type type)
+{
+    if (!actions) {
+        errno = EINVAL;
+        return NULL;
+    }
+    struct compat_action *action = calloc(1, sizeof(*action));
+    if (!action) return NULL;
+    action->type = type;
+    if (!actions->head) {
+        actions->head = actions->tail = action;
+    } else {
+        actions->tail->next = action;
+        actions->tail = action;
+    }
+    return action;
+}
+
+int posix_spawn_file_actions_init(posix_spawn_file_actions_t *actions)
+{
+    if (!actions) return EINVAL;
+    *actions = calloc(1, sizeof(struct compat_file_actions));
+    return *actions ? 0 : ENOMEM;
+}
+
+int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *actions)
+{
+    if (!actions) return EINVAL;
+    posix_spawn_file_actions_t fa = *actions;
+    if (fa) {
+        struct compat_action *a = fa->head;
+        while (a) {
+            struct compat_action *next = a->next;
+            free(a->path);
+            free(a);
+            a = next;
+        }
+        free(fa);
+        *actions = NULL;
+    }
+    return 0;
+}
+
+int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *actions, int fd,
+                                     const char *path, int flags, mode_t mode)
+{
+    if (!actions || fd < 0 || !path) return EINVAL;
+    struct compat_action *action = compat_action_alloc(*actions, COMPAT_ACTION_OPEN);
+    if (!action) return ENOMEM;
+    action->path = strdup(path);
+    if (!action->path) {
+        errno = ENOMEM;
+        return ENOMEM;
+    }
+    action->fd = fd;
+    action->flags = flags;
+    action->mode = mode;
+    return 0;
+}
+
+int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *actions, int fd)
+{
+    if (!actions || fd < 0) return EINVAL;
+    struct compat_action *action = compat_action_alloc(*actions, COMPAT_ACTION_CLOSE);
+    if (!action) return ENOMEM;
+    action->fd = fd;
+    return 0;
+}
+
+int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *actions, int fd, int new_fd)
+{
+    if (!actions || fd < 0 || new_fd < 0) return EINVAL;
+    struct compat_action *action = compat_action_alloc(*actions, COMPAT_ACTION_DUP2);
+    if (!action) return ENOMEM;
+    action->fd = fd;
+    action->new_fd = new_fd;
+    return 0;
+}
+
+static int compat_apply_file_actions(posix_spawn_file_actions_t actions)
+{
+    if (!actions) return 0;
+    for (struct compat_action *a = actions->head; a; a = a->next) {
+        switch (a->type) {
+        case COMPAT_ACTION_OPEN: {
+            int fd = open(a->path, a->flags, a->mode);
+            if (fd < 0) return errno;
+            if (fd != a->fd) {
+                if (dup2(fd, a->fd) < 0) {
+                    int err = errno;
+                    close(fd);
+                    return err;
+                }
+                close(fd);
+            }
+            break;
+        }
+        case COMPAT_ACTION_CLOSE:
+            if (close(a->fd) < 0 && errno != EBADF) return errno;
+            break;
+        case COMPAT_ACTION_DUP2:
+            if (a->fd != a->new_fd && dup2(a->fd, a->new_fd) < 0) return errno;
+            break;
+        default:
+            return EINVAL;
+        }
+    }
+    return 0;
+}
+
+static const char *compat_env_path(char *const envp[])
+{
+    if (envp) {
+        for (char *const *e = envp; *e; e++) {
+            if (strncmp(*e, "PATH=", 5) == 0) return *e + 5;
+        }
+    }
+    const char *path = getenv("PATH");
+    return path ? path : "/usr/bin:/bin";
+}
+
+static void compat_exec_split(char *const file, char *const argv[], char *const envp[])
+{
+    execve(file, argv, envp);
+}
+
+static void compat_exec_search(char *const file, char *const argv[], char *const envp[])
+{
+    if (strchr(file, '/')) {
+        execve(file, argv, envp);
+        return;
+    }
+    const char *path = compat_env_path(envp);
+    char buf[4096];
+    int saved_errno = ENOENT;
+    const char *p = path;
+    while (1) {
+        const char *colon = strchr(p, ':');
+        size_t dirlen = colon ? (size_t)(colon - p) : strlen(p);
+        size_t filelen = strlen(file);
+        if (dirlen + 1 + filelen + 1 <= sizeof(buf)) {
+            size_t off = 0;
+            if (dirlen == 0) {
+                buf[off++] = '.';
+            } else {
+                memcpy(buf, p, dirlen);
+                off = dirlen;
+            }
+            buf[off++] = '/';
+            memcpy(buf + off, file, filelen + 1);
+            execve(buf, argv, envp);
+            if (errno != ENOENT && errno != ENOTDIR) saved_errno = errno;
+        } else {
+            saved_errno = ENAMETOOLONG;
+        }
+        if (!colon) break;
+        p = colon + 1;
+    }
+    errno = saved_errno;
+}
+
+static int compat_spawn_common(pid_t *pid, const char *path, int search_path,
+                               const posix_spawn_file_actions_t *actions,
+                               const posix_spawnattr_t *attr,
+                               char *const argv[], char *const envp[])
+{
+    (void)attr; /* msv1_0/ntdll pass NULL attrs */
+    if (!pid) return EINVAL;
+    if (!path) return EFAULT;
+
+    /* Copy path if it aliases caller memory; path is read before fork in parent. */
+    char pathbuf[4096];
+    if (strlen(path) + 1 > sizeof(pathbuf)) return ENAMETOOLONG;
+    memcpy(pathbuf, path, strlen(path) + 1);
+
+    posix_spawn_file_actions_t fa = actions ? *actions : NULL;
+
+    int errpipe[2];
+    if (pipe2(errpipe, O_CLOEXEC) < 0) return errno;
+
+    pid_t child = fork();
+    if (child < 0) {
+        int err = errno;
+        close(errpipe[0]);
+        close(errpipe[1]);
+        return err;
+    }
+    if (child == 0) {
+        close(errpipe[0]);
+        int err = compat_apply_file_actions(fa);
+        if (err == 0) {
+            if (search_path)
+                compat_exec_search(pathbuf, argv, envp);
+            else
+                compat_exec_split(pathbuf, argv, envp);
+            err = errno;
+        }
+        /* Report exec/action failure to parent through the CLOEXEC pipe. */
+        ssize_t ignored = write(errpipe[1], &err, sizeof(err));
+        (void)ignored;
+        _exit(127);
+    }
+
+    close(errpipe[1]);
+    int child_errno = 0;
+    ssize_t n;
+    do {
+        n = read(errpipe[0], &child_errno, sizeof(child_errno));
+    } while (n < 0 && errno == EINTR);
+    close(errpipe[0]);
+
+    if (n > 0) {
+        int status;
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+        return child_errno ? child_errno : EIO;
+    }
+    if (n < 0) {
+        int err = errno;
+        /* The child may already have execed; return the read error only if
+         * no exec succeeded, but EOF is the normal success path. */
+        return err;
+    }
+    *pid = child;
+    return 0;
+}
+
+int posix_spawn(pid_t *pid, const char *path,
+                const posix_spawn_file_actions_t *actions,
+                const posix_spawnattr_t *attr,
+                char *const argv[], char *const envp[])
+{
+    return compat_spawn_common(pid, path, 0, actions, attr, argv, envp);
+}
+
+int posix_spawnp(pid_t *pid, const char *file,
+                 const posix_spawn_file_actions_t *actions,
+                 const posix_spawnattr_t *attr,
+                 char *const argv[], char *const envp[])
+{
+    return compat_spawn_common(pid, file, 1, actions, attr, argv, envp);
+}
+
+/* ------------------------------------------------------------------------- */
+/* getrandom (API 28)                                                         */
+/* ------------------------------------------------------------------------- */
+
+#ifndef __NR_getrandom
+#if defined(__aarch64__)
+#define __NR_getrandom 278
+#elif defined(__arm__)
+#define __NR_getrandom 384
+#else
+#define __NR_getrandom 318
+#endif
+#endif
+
+static long compat_syscall3(long n, long a1, long a2, long a3)
+{
+#if defined(__aarch64__)
+    register long x8 __asm__("x8") = n;
+    register long x0 __asm__("x0") = a1;
+    register long x1 __asm__("x1") = a2;
+    register long x2 __asm__("x2") = a3;
+    __asm__ volatile("svc #0"
+                     : "+r"(x0)
+                     : "r"(x8), "r"(x1), "r"(x2)
+                     : "memory", "cc");
+    return x0;
+#else
+    return syscall(n, a1, a2, a3);
+#endif
+}
+
+ssize_t getrandom(void *buf, size_t buflen, unsigned int flags)
+{
+    if (!buf) {
+        errno = EFAULT;
+        return -1;
+    }
+    unsigned char *out = buf;
+    size_t done = 0;
+    while (done < buflen) {
+        long r = compat_syscall3(__NR_getrandom, (long)(out + done),
+                                 (long)(buflen - done), (long)flags);
+        if (r < 0) {
+            long err = -r;
+            if (err == EINTR && !(flags & 1 /* GRND_NONBLOCK */)) continue;
+            if (err == ENOSYS) goto fallback;
+            errno = (int)err;
+            return -1;
+        }
+        if (r == 0) break;
+        done += (size_t)r;
+        if (flags & 1) break;
+    }
+    return (ssize_t)done;
+
+fallback: {
+        int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return -1;
+        while (done < buflen) {
+            ssize_t r = read(fd, out + done, buflen - done);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                int err = errno;
+                close(fd);
+                errno = err;
+                return -1;
+            }
+            if (r == 0) break;
+            done += (size_t)r;
+        }
+        close(fd);
+        return (ssize_t)done;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* memfd_create (weak reference in Wine, API 30)                              */
+/* ------------------------------------------------------------------------- */
+
+#ifndef __NR_memfd_create
+#if defined(__aarch64__)
+#define __NR_memfd_create 279
+#elif defined(__arm__)
+#define __NR_memfd_create 385
+#else
+#define __NR_memfd_create 319
+#endif
+#endif
+
+static long compat_syscall2(long n, long a1, long a2)
+{
+#if defined(__aarch64__)
+    register long x8 __asm__("x8") = n;
+    register long x0 __asm__("x0") = a1;
+    register long x1 __asm__("x1") = a2;
+    __asm__ volatile("svc #0"
+                     : "+r"(x0)
+                     : "r"(x8), "r"(x1)
+                     : "memory", "cc");
+    return x0;
+#else
+    return syscall(n, a1, a2);
+#endif
+}
+
+int memfd_create(const char *name, unsigned int flags)
+{
+    if (!name) {
+        errno = EINVAL;
+        return -1;
+    }
+    long r = compat_syscall2(__NR_memfd_create, (long)name, (long)flags);
+    if (r < 0) {
+        errno = (int)(-r);
+        return -1;
+    }
+    return (int)r;
+}

@@ -89,6 +89,18 @@ target_link_libraries(fakeinput
         dl
 )
 
+# API 28 bionic compatibility shim for Proton Wine on Android 8.1 (API 27):
+# posix_spawn/posix_spawnp/file_actions, getrandom, memfd_create (loaded via LD_PRELOAD)
+add_library(api28compat SHARED
+        winlator/api28_compat.c
+)
+
+target_compile_options(api28compat PRIVATE -Wall -Wextra)
+target_link_libraries(api28compat log)
+target_link_options(api28compat PRIVATE
+        "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/winlator/api28_compat.map"
+)
+
 # Keep the Pypetto DisplayX/EGL target above untouched.  The optional Vulkan
 # renderer is a separate JNI library so selecting it cannot change the native
 # presentation path used by DisplayX or EGL.
