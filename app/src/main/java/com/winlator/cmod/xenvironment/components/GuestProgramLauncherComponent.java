@@ -346,6 +346,27 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         patchBinaryAscii(new File(rootDir, "usr/lib/libX11.so.6.4.0"), 0x2126a9L, "xcb_connect", "wcb_connect");
     }
 
+    private void patchWineX11Imports(File rootDir) {
+        // fd49-r9: intercept winex11.so's own X11 entry calls and libX11's getenv.
+        patchBinaryAscii(new File(rootDir, "usr/lib/libX11.so.6.4.0"), 0x210666L, "getenv", "wetenv");
+        String[] winex11Paths = {
+                "opt/proton-11.0-7-arm64ec/lib/wine/aarch64-unix/winex11.so",
+                "usr/lib/wine/aarch64-unix/winex11.so"
+        };
+        boolean patchedAny = false;
+        for (String rel : winex11Paths) {
+            File wx = new File(rootDir, rel);
+            if (wx.exists()) {
+                patchedAny = true;
+                patchBinaryAscii(wx, 0x3ddeL, "XOpenDisplay", "wOpenDisplay");
+                patchBinaryAscii(wx, 0x3e94L, "XInitThreads", "wInitThreads");
+            }
+        }
+        if (!patchedAny) {
+            com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchWineX11Imports: winex11.so not found under " + rootDir.getAbsolutePath());
+        }
+    }
+
     private void patchBinaryAscii(File f, long off, String oldStr, String newStr) {
         if (oldStr.length() != newStr.length()) {
             com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchBinary: length mismatch " + oldStr + " -> " + newStr);
@@ -647,6 +668,7 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         execEnvVars.put("WL_DIAG_FILE", com.winlator.cmod.core.DiagLog.getPath());
         patchLibxcbConnectSymbol(rootDir);
         patchLibX11XcbImports(rootDir);
+        patchWineX11Imports(rootDir);
         com.winlator.cmod.core.DiagLog.i("LudashiX11", "Guest command: " + command);
         com.winlator.cmod.core.DiagLog.i("LudashiX11", "Guest env: DISPLAY=" + execEnvVars.get("DISPLAY")
                 + " WINEPREFIX=" + execEnvVars.get("WINEPREFIX")
