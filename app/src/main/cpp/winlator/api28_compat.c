@@ -65,6 +65,7 @@ static void wine_probe_log(const char *fmt, ...)
     if (m < 0) return;
     size_t total = (size_t)n + (size_t)m;
     if (total >= sizeof(line) - 1) total = sizeof(line) - 2;
+    __android_log_print(ANDROID_LOG_INFO, "WineProbe", "%s", line);
     line[total++] = '\n';
     int fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0666);
     if (fd >= 0) {

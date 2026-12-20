@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <android/log.h>
 
 static void hook_log(const char *fmt, ...)
 {
@@ -35,6 +36,7 @@ static void hook_log(const char *fmt, ...)
     size_t total = (size_t)n + (size_t)m;
     if (total >= sizeof(line) - 1) total = sizeof(line) - 2;
     line[total++] = '\n';
+    __android_log_print(ANDROID_LOG_INFO, "WineProbe", "%s", line);
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd >= 0) {
         ssize_t unused = write(fd, line, total);
