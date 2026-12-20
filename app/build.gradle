@@ -150,13 +150,13 @@ tasks.register("downloadComponentTools") {
 def bundledFreedrenoAssets = layout.buildDirectory.dir("generated/freedreno-assets")
 tasks.register("downloadBundledFreedreno") {
     def targetFile = bundledFreedrenoAssets.map { it.file("graphics_driver/opengl_freedreno.zip") }
-    String sha256 = "38b1a84e14d9b1fbb6bd697918c4e952113c1f5dbdfd06bfcf8ff98adc75d4b9"
-    String releaseURL = "https://github.com/StevenMXZ/Freedreno/releases/download/freedreno-dri3-dfa64af-10-1/Freedreno-DRI3-dfa64af.zip"
+    String sha256 = "705e210483ab4fca93f2c92ad4232dd5ed1092061eb6206c6319859f969b5fc3"
+    String releaseURL = "https://github.com/swyefun/Freedreno/releases/download/freedreno-dri3-kgsl49-1-1/Freedreno-DRI3-kgsl49.zip"
     inputs.property("releaseURL", releaseURL)
     inputs.property("sha256", sha256)
     outputs.file(targetFile)
     def valid = { File file ->
-        file.isFile() && file.length() == 5425687L &&
+        file.isFile() && file.length() == 5426000L &&
                 MessageDigest.getInstance("SHA-256").digest(file.bytes).encodeHex().toString() == sha256
     }
     outputs.upToDateWhen { valid(targetFile.get().asFile) }
@@ -217,12 +217,14 @@ android {
 
     defaultConfig {
         applicationId "com.winlator.cmod"
-        minSdkVersion 28
+        // Allow Android 8.1 (API 27) devices such as vivo Y93 / msm8937 /
+        // Adreno 505 to run the Freedreno KGSL 4.9 path.
+        minSdkVersion 27
         // We’re preserving Winlator’s request to keep targetSdkVersion at 28
         targetSdkVersion 28
 
-        versionCode 67
-        versionName "5.0"
+        versionCode 68
+        versionName "5.0-fd49"
 
         // Signed provenance for the Actions updater; local builds have no CI identity.
         def ciBranch = System.getenv("GITHUB_REF_NAME") ?: ""
