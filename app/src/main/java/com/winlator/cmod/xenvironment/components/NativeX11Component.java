@@ -18,15 +18,15 @@ public final class NativeX11Component extends EnvironmentComponent {
         File dir = socket.getParentFile();
         if (dir != null) {
             if (socket.exists() && !socket.delete())
-                android.util.Log.w("LudashiX11", "Cannot remove stale X11 socket " + socket);
+                com.winlator.cmod.core.DiagLog.w("LudashiX11", "Cannot remove stale X11 socket " + socket);
             if (!dir.isDirectory() && !dir.mkdirs())
-                android.util.Log.w("LudashiX11", "Cannot create X11 socket dir " + dir);
+                com.winlator.cmod.core.DiagLog.w("LudashiX11", "Cannot create X11 socket dir " + dir);
         }
         String socketPath = socket.getAbsolutePath();
         String shmPath = new File(root, UnixSocketConfig.SYSVSHM_SERVER_PATH.substring(1)).getAbsolutePath();
-        android.util.Log.i("LudashiX11", "NativeX11Component.start socket=" + socketPath + " shm=" + shmPath);
+        com.winlator.cmod.core.DiagLog.i("LudashiX11", "NativeX11Component.start socket=" + socketPath + " shm=" + shmPath + " socketExistsBefore=" + socket.exists());
         view.start(socketPath, shmPath);
-        android.util.Log.i("LudashiX11", "NativeX11Component.start completed");
+        com.winlator.cmod.core.DiagLog.i("LudashiX11", "NativeX11Component.start completed");
     }
     @Override public void stop() { view.close(); }
 }

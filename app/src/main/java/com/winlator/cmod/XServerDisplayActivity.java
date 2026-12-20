@@ -321,6 +321,14 @@ public class XServerDisplayActivity extends AppCompatActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        com.winlator.cmod.core.DiagLog.init(this);
+        String diagVersion = "?";
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            diagVersion = pi.versionName + " (" + pi.versionCode + ")";
+        } catch (Throwable ignored) {}
+        com.winlator.cmod.core.DiagLog.i("LudashiX11", "XServerDisplayActivity.onCreate pid=" + android.os.Process.myPid()
+                + " version=" + diagVersion + " diag=" + com.winlator.cmod.core.DiagLog.getPath());
         AppUtils.hideSystemUI(this);
         AppUtils.keepScreenOn(this);
 
@@ -736,17 +744,20 @@ public class XServerDisplayActivity extends AppCompatActivity {
             Executors.newSingleThreadExecutor().execute(() -> {
                 synchronized (startupLock) {
                     if (exiting.get()) return;
+                    try {
+                    com.winlator.cmod.core.DiagLog.i("LudashiX11", "background startup: setupWineSystemFiles begin");
                     setupWineSystemFiles();
                     try {
                         extractGraphicsDriverFiles();
                     } catch (IllegalStateException error) {
-                        Log.e("OpenGLDriver", "Driver startup failed", error);
+                        com.winlator.cmod.core.DiagLog.e("OpenGLDriver", "Driver startup failed", error);
                         runOnUiThread(() -> {
                             android.widget.Toast.makeText(this, error.getMessage(), android.widget.Toast.LENGTH_LONG).show();
                             exit();
                         });
                         return;
                     }
+                    com.winlator.cmod.core.DiagLog.i("LudashiX11", "background startup: setupXEnvironment begin");
                     changeWineAudioDriver();
                     applyGameRefreshRateUnlock();
                     try {
@@ -754,10 +765,17 @@ public class XServerDisplayActivity extends AppCompatActivity {
                     } catch (PackageManager.NameNotFoundException e) {
                         throw new RuntimeException(e);
                     } catch (IllegalStateException e) {
-                        Log.e("LudashiX11", "Display startup failed", e);
+                        com.winlator.cmod.core.DiagLog.e("LudashiX11", "Display startup failed", e);
                         runOnUiThread(() -> {
                             android.widget.Toast.makeText(this, e.getMessage(), android.widget.Toast.LENGTH_LONG).show();
                             exit();
+                        });
+                    }
+                    com.winlator.cmod.core.DiagLog.i("LudashiX11", "background startup: setupXEnvironment finished");
+                    } catch (Throwable fatal) {
+                        com.winlator.cmod.core.DiagLog.e("LudashiX11", "background startup crashed", fatal);
+                        runOnUiThread(() -> {
+                            android.widget.Toast.makeText(this, "Startup crashed: " + fatal, android.widget.Toast.LENGTH_LONG).show();
                         });
                     }
                 }

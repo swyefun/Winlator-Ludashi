@@ -1,4 +1,5 @@
 #include "base/diagnostics.h"
+#include "base/diag_log.h"
 #include <android/log.h>
 #include <sys/eventfd.h>
 #ifdef LUDASHI_HOST_TEST
@@ -55,7 +56,7 @@ void DisplayRuntime::Start(const std::string& path, const std::string& shm_path)
         throw std::runtime_error("Cannot bind native X11 socket (display already occupied?)");
     bound_path = path;
     if (listen(server_fd.Get(), 128) < 0) throw std::runtime_error("Cannot listen on native X11 socket");
-    __android_log_print(ANDROID_LOG_INFO, "LudashiX11", "native X11 listening at %s backend=%d", path.c_str(), (int)rendererConfig.backend);
+    ludashi::diag::Write("I", "native X11 listening at %s backend=%d", path.c_str(), (int)rendererConfig.backend);
     epoll_fd.Reset(epoll_create1(EPOLL_CLOEXEC));
     shutdown_fd.Reset(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
     if (!epoll_fd || !shutdown_fd || !completion_fd)
@@ -174,9 +175,9 @@ void DisplayRuntime::RunLoop() {
                     if (clients.size() >= 127) continue;
                     epoll_event e{}; e.data.fd = client; e.events = EPOLLIN | EPOLLRDHUP;
                     if (epoll_ctl(epoll_fd.Get(), EPOLL_CTL_ADD, client, &e) < 0) continue;
-                    __android_log_print(ANDROID_LOG_INFO, "LudashiX11", "X11 client connected fd=%d clients=%zu", client, clients.size() + 1);
+                    ludashi::diag::Write("I", "X11 client connected fd=%d clients=%zu", client, clients.size() + 1);
                     try { OnClientConnection(std::move(accepted)); }
-                    catch (const std::exception& e) { __android_log_print(ANDROID_LOG_ERROR, "LudashiX11", "X11 accept: %s", e.what()); diagnostics::Write(diagnostics::Severity::Warning, "X11 accept: {}", e.what()); }
+                    catch (const std::exception& e) { ludashi::diag::Write("E", "X11 accept: %s", e.what()); diagnostics::Write(diagnostics::Severity::Warning, "X11 accept: {}", e.what()); }
                 }
                 continue;
             }
@@ -197,7 +198,7 @@ void DisplayRuntime::RunLoop() {
                 if (events[i].events & EPOLLIN) client->second->ServiceInput();
                 if (events[i].events & EPOLLOUT) client->second->FlushOutput();
                 if (events[i].events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) {
-                    __android_log_print(ANDROID_LOG_INFO, "LudashiX11", "X11 client fd=%d closed events=0x%x", fd, events[i].events);
+                    ludashi::diag::Write("I", "X11 client fd=%d closed events=0x%x", fd, events[i].events);
                     clients.erase(client);
                 }
             } catch (const std::exception& e) {

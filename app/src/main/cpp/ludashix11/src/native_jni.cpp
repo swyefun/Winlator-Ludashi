@@ -2,6 +2,7 @@
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include "core/display_runtime.h"
+#include "base/diag_log.h"
 #include "core/key_state.h"
 #include "core/pointer_input.h"
 #include "core/window_node.h"
@@ -72,6 +73,13 @@ struct WindowListener {
 };
 }
 #define JNI_NAME(name) Java_com_winlator_cmod_widget_NativeX11View_##name
+extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeSetLogFile)(JNIEnv* env, jclass, jstring path) {
+    JavaString value(env, path);
+    if (value.text) {
+        ludashi::diag::SetLogFile(value.text);
+        ludashi::diag::Write("I", "nativeSetLogFile attached path=%s", value.text);
+    }
+}
 extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeWindowListener)(JNIEnv* env, jclass, jlong handle, jobject view) {
     auto server = session(handle); if (!server) return;
     auto listener = std::make_shared<WindowListener>();
@@ -108,11 +116,11 @@ extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeStart)(JNIEnv* env, jclass, jlo
     auto server = session(handle); if (!server) return;
     JavaString socketPath(env, path), shmPath(env, shm);
     if (!socketPath.text || !shmPath.text) return;
-    __android_log_print(ANDROID_LOG_INFO, "LudashiX11", "nativeStart handle=%lld socket=%s shm=%s",
+    ludashi::diag::Write("I", "nativeStart handle=%lld socket=%s shm=%s",
                         (long long)handle, socketPath.text, shmPath.text);
     try { auto lock = server->Lock(); server->Start(socketPath.text, shmPath.text); }
     catch (const std::exception& e) { fail(env, e.what()); }
-    __android_log_print(ANDROID_LOG_INFO, "LudashiX11", "nativeStart returned normally handle=%lld", (long long)handle);
+    ludashi::diag::Write("I", "nativeStart returned normally handle=%lld", (long long)handle);
 }
 extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeDestroy)(JNIEnv*, jclass, jlong handle) {
     std::shared_ptr<ludashi::x11::DisplayRuntime> server;
