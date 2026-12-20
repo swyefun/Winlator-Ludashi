@@ -176,6 +176,12 @@ VkResult EffectComposer::createDevice() {
     }
     
     dispatchTable.GetFenceFdKHR = (PFN_vkGetFenceFdKHR)vkGetDeviceProcAddr(device, "vkGetFenceFdKHR");
+    /* Loaded dynamically: linking directly against this symbols requires API 28
+     * stubs, while the APK targets API 27 for Android 8.1 / Adreno 505.  If the
+     * driver lacks the extension, color-swap composition stays disabled. */
+    dispatchTable.GetAndroidHardwareBufferPropertiesANDROID =
+        (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)vkGetDeviceProcAddr(
+            device, "vkGetAndroidHardwareBufferPropertiesANDROID");
      
     vkGetDeviceQueue(device, queueIndex, 0, &queue);
 
@@ -361,7 +367,12 @@ VkResult EffectComposer::createComposerTexture(Drawable *drawable) {
     srcAHBProps.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID;
     srcAHBProps.pNext = &srcFormatProps;
 
-    result = vkGetAndroidHardwareBufferPropertiesANDROID(device, drawable->ahb, &srcAHBProps);
+    if (!dispatchTable.GetAndroidHardwareBufferPropertiesANDROID) {
+        printf("vkGetAndroidHardwareBufferPropertiesANDROID is unavailable");
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+
+    result = dispatchTable.GetAndroidHardwareBufferPropertiesANDROID(device, drawable->ahb, &srcAHBProps);
     if (result != VK_SUCCESS) {
         printf("Failed to query source AHardwareBuffer properties, result %d", result);
         return result;
@@ -374,7 +385,7 @@ VkResult EffectComposer::createComposerTexture(Drawable *drawable) {
     dstAHBProps.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID;
     dstAHBProps.pNext = &dstFormatProps;
 
-    result = vkGetAndroidHardwareBufferPropertiesANDROID(device, drawable->composerTexture->dstBuffer, &dstAHBProps);
+    result = dispatchTable.GetAndroidHardwareBufferPropertiesANDROID(device, drawable->composerTexture->dstBuffer, &dstAHBProps);
     if (result != VK_SUCCESS) {
         printf("Failed to query destination AHardwareBuffer properties, result %d\n", result);
         return result;
