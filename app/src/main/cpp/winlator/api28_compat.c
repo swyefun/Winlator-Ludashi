@@ -41,6 +41,12 @@ static void api28_compat_ctor(void)
     const char *tmp = getenv("TMPDIR");
     wine_probe_log("ctor uid=%d DISPLAY=%s TMPDIR=%s", (int)getuid(),
                    disp ? disp : "(null)", tmp ? tmp : "(null)");
+    void *h = dlopen("libx11hooks.so", RTLD_NOW | RTLD_NOLOAD);
+    wine_probe_log("probe x11hooks noload=%p dlsym=%p/%p/%p dlsym_h=%p/%p/%p",
+                   h, dlsym(RTLD_DEFAULT, "wInitThreads"), dlsym(RTLD_DEFAULT, "wOpenDisplay"),
+                   dlsym(RTLD_DEFAULT, "wcb_parse_display"),
+                   h ? dlsym(h, "wInitThreads") : 0, h ? dlsym(h, "wOpenDisplay") : 0,
+                   h ? dlsym(h, "wcb_parse_display") : 0);
 }
 
 

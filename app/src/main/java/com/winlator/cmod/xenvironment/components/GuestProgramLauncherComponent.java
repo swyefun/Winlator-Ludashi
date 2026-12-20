@@ -715,7 +715,7 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         // fd49-r5: force Wine diagnostics on (container defaults may carry WINEDEBUG=-all,
         // which hid the winex11 / XOpenDisplay failure from fd49-r3's run).
         String previousWineDebug = execEnvVars.get("WINEDEBUG");
-        execEnvVars.put("WINEDEBUG", "-all,err+all,+winediag,+x11drv,+loaddll,+seh");
+        execEnvVars.put("WINEDEBUG", "-all,err+all,warn+module,+module,+winediag,+x11drv,+loaddll,+seh");
         // fd49-r6: let libapi28compat write Wine-process probes (DISPLAY/TMPDIR/connect/XOpenDisplay) here.
         execEnvVars.put("WL_DIAG_FILE", com.winlator.cmod.core.DiagLog.getPath());
         patchLibxcbConnectSymbol(rootDir);
