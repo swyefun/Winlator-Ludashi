@@ -11,8 +11,22 @@ public final class NativeX11Component extends EnvironmentComponent {
     public NativeX11Component(NativeX11View view) { this.view = view; }
     @Override public void start() {
         File root = environment.getImageFs().getRootDir();
-        view.start(new File(root, UnixSocketConfig.XSERVER_PATH.substring(1)).getAbsolutePath(),
-                new File(root, UnixSocketConfig.SYSVSHM_SERVER_PATH.substring(1)).getAbsolutePath());
+        File socket = new File(root, UnixSocketConfig.XSERVER_PATH.substring(1));
+        // Mirror UnixSocketConfig.createSocket(): a socket left behind by a killed
+        // previous run would make bind() fail with EADDRINUSE and leave Wine without
+        // a display (it then hangs in x11drv init with no visible error).
+        File dir = socket.getParentFile();
+        if (dir != null) {
+            if (socket.exists() && !socket.delete())
+                android.util.Log.w("LudashiX11", "Cannot remove stale X11 socket " + socket);
+            if (!dir.isDirectory() && !dir.mkdirs())
+                android.util.Log.w("LudashiX11", "Cannot create X11 socket dir " + dir);
+        }
+        String socketPath = socket.getAbsolutePath();
+        String shmPath = new File(root, UnixSocketConfig.SYSVSHM_SERVER_PATH.substring(1)).getAbsolutePath();
+        android.util.Log.i("LudashiX11", "NativeX11Component.start socket=" + socketPath + " shm=" + shmPath);
+        view.start(socketPath, shmPath);
+        android.util.Log.i("LudashiX11", "NativeX11Component.start completed");
     }
     @Override public void stop() { view.close(); }
 }

@@ -1,4 +1,5 @@
 #include "base/diagnostics.h"
+#include <android/log.h>
 #include "native_screen.h"
 #include "native_displayx_visibility.h"
 #include "core/window_node.h"
@@ -385,7 +386,11 @@ void NativeScreen::StartupWindowUpdated(u32 id) {
     u32 group{};
     if (hints && hints->format == 32 && hints->GetData().size() >= 9 * sizeof(u32))
         memcpy(&group, hints->GetData().data() + 8 * sizeof(u32), sizeof(group));
-    if (group == id) startupContent.store(true, std::memory_order_relaxed);
+    if (group == id) {
+        __android_log_print(ANDROID_LOG_INFO, "LudashiX11", "startup window 0x%x mapped %dx%d WM_HINTS group=0x%x -> startup content ready",
+                            id, window->GetWidth(), window->GetHeight(), group);
+        startupContent.store(true, std::memory_order_relaxed);
+    }
 }
 void NativeScreen::StartupDrawableUpdated(NativeDrawable* drawable) {
     if (startupContent.load(std::memory_order_relaxed)) return;
@@ -898,6 +903,7 @@ void NativeScreen::Worker() {
             if (hasSurface) submitted = renderer->Draw(frame, drawLatch);
         } catch (const std::exception& e) {
             std::lock_guard lock(state);
+            __android_log_print(ANDROID_LOG_ERROR, "LudashiX11", "native presentation failed: %s", e.what());
             error = e.what();
             diagnostics::Write(diagnostics::Severity::Error, "Native presentation failed: {}", error);
         }

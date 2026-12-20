@@ -123,6 +123,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
             postDelayed(this, 100L);
         }
     };
+    private int startupTicks = 0;
     private final Runnable startupCheck = new Runnable() {
         @Override public void run() {
             synchronized (NativeX11View.this) {
@@ -137,10 +138,16 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                     return;
                 }
                 if (started && nativeStartupContent(handle)) {
+                    android.util.Log.i("LudashiX11", "startup content ready after " + (startupTicks / 10) + "s backend=" + getBackendName());
                     ready = true;
                     if (readyCallback != null) readyCallback.run();
                     return;
                 }
+                if ((startupTicks % 20) == 0) {
+                    android.util.Log.i("LudashiX11", "startupCheck t=" + (startupTicks / 10) + "s started=" + started
+                            + " backend=" + getBackendName() + " content=" + (started && nativeStartupContent(handle)));
+                }
+                startupTicks++;
             }
             postDelayed(this, 100L);
         }

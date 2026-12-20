@@ -230,7 +230,11 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
             else
                 extractBox64Files();
             checkDependencies();
+            Log.i("LudashiX11", "Launching guest program: wineType=" + (wineInfo != null ? wineInfo.type : "null")
+                    + " arm64ec=" + (wineInfo != null && wineInfo.isArm64EC())
+                    + " guest=" + guestExecutable + " shortcut=" + (shortcut != null ? shortcut.name : "null"));
             pid = execGuestProgram();
+            Log.i("LudashiX11", "Guest program exec returned pid=" + pid);
         }
     }
 
@@ -558,6 +562,15 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
             FileUtils.chmod(box64File, 0755);
         }
 
+        if (execEnvVars.get("WINEDEBUG").isEmpty())
+            execEnvVars.put("WINEDEBUG", "+winediag,+x11drv");
+        Log.i("LudashiX11", "Guest command: " + command);
+        Log.i("LudashiX11", "Guest env: DISPLAY=" + execEnvVars.get("DISPLAY")
+                + " WINEPREFIX=" + execEnvVars.get("WINEPREFIX")
+                + " WINEDEBUG=" + execEnvVars.get("WINEDEBUG")
+                + " WINLOADER=" + execEnvVars.get("WINLOADER")
+                + " WINE_FORCE_SSBS=" + execEnvVars.get("WINE_FORCE_SSBS")
+                + " LD_PRELOAD=" + execEnvVars.get("LD_PRELOAD"));
         return ProcessHelper.exec(command, execEnvVars.toStringArray(), rootDir, (status) -> {
             synchronized (lock) {
                 pid = -1;

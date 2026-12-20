@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <android/log.h>
 #include <android/native_window_jni.h>
 #include "core/display_runtime.h"
 #include "core/key_state.h"
@@ -107,8 +108,11 @@ extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeStart)(JNIEnv* env, jclass, jlo
     auto server = session(handle); if (!server) return;
     JavaString socketPath(env, path), shmPath(env, shm);
     if (!socketPath.text || !shmPath.text) return;
+    __android_log_print(ANDROID_LOG_INFO, "LudashiX11", "nativeStart handle=%lld socket=%s shm=%s",
+                        (long long)handle, socketPath.text, shmPath.text);
     try { auto lock = server->Lock(); server->Start(socketPath.text, shmPath.text); }
     catch (const std::exception& e) { fail(env, e.what()); }
+    __android_log_print(ANDROID_LOG_INFO, "LudashiX11", "nativeStart returned normally handle=%lld", (long long)handle);
 }
 extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeDestroy)(JNIEnv*, jclass, jlong handle) {
     std::shared_ptr<ludashi::x11::DisplayRuntime> server;

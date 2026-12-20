@@ -95,11 +95,6 @@ public abstract class ProcessHelper {
             ProcessBuilder pb = new ProcessBuilder(splitCommand);
             pb.directory(workingDir);
             pb.environment().putAll(EnvironmentManager.getEnvVars());
-            if (debugCallbacks.isEmpty()) {
-                File null_file = new File("/dev/null");
-                pb.redirectError(null_file);
-                pb.redirectOutput(null_file);
-            }
             java.lang.Process process = pb.start();
 
             // Accessing hidden field
@@ -110,10 +105,11 @@ public abstract class ProcessHelper {
             pidField.setAccessible(false);
             Log.d("ProcessHelper", "Process started with pid: " + pid);
 
-            if (!debugCallbacks.isEmpty()) {
-                createDebugThread(process.getInputStream());
-                createDebugThread(process.getErrorStream());
-            }
+            // fd49-r3: always tee child stdout/stderr to logcat (System.out), even when
+            // the Wine debug dialog/logcat preferences are off; Wine startup failures
+            // were otherwise silently discarded to /dev/null.
+            createDebugThread(process.getInputStream());
+            createDebugThread(process.getErrorStream());
 
             if (terminationCallback != null) createWaitForThread(process, terminationCallback);
 
