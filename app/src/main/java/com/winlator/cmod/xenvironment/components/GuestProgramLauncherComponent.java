@@ -339,6 +339,47 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
 
     public void setFEXCorePreset (String fexcorePreset) { this.fexcorePreset = fexcorePreset; }
 
+    private void patchLibX11XcbImports(File rootDir) {
+        // fd49-r8: route libX11's xcb imports through libapi28compat wrappers (same-length names).
+        patchBinaryAscii(new File(rootDir, "usr/lib/libX11.so.6.4.0"), 0x212671L, "xcb_parse_display", "wcb_parse_display");
+        patchBinaryAscii(new File(rootDir, "usr/lib/libX11.so.6.4.0"), 0x212683L, "xcb_connect_to_display_with_auth_info", "wcb_connect_to_display_with_auth_info");
+        patchBinaryAscii(new File(rootDir, "usr/lib/libX11.so.6.4.0"), 0x2126a9L, "xcb_connect", "wcb_connect");
+    }
+
+    private void patchBinaryAscii(File f, long off, String oldStr, String newStr) {
+        if (oldStr.length() != newStr.length()) {
+            com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchBinary: length mismatch " + oldStr + " -> " + newStr);
+            return;
+        }
+        try {
+            if (!f.exists() || !f.canWrite()) {
+                com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchBinary: missing/unwritable " + f.getAbsolutePath());
+                return;
+            }
+            byte[] oldB = oldStr.getBytes("US-ASCII");
+            byte[] newB = newStr.getBytes("US-ASCII");
+            byte[] buf = new byte[oldB.length];
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "rw")) {
+                raf.seek(off);
+                raf.readFully(buf);
+                if (java.util.Arrays.equals(buf, newB)) {
+                    com.winlator.cmod.core.DiagLog.i("LudashiX11", "patchBinary: already " + newStr);
+                    return;
+                }
+                if (!java.util.Arrays.equals(buf, oldB)) {
+                    com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchBinary: unexpected bytes at 0x" + Long.toHexString(off)
+                            + " expected=" + oldStr + " got=" + new String(buf, "US-ASCII"));
+                    return;
+                }
+                raf.seek(off);
+                raf.write(newB);
+                com.winlator.cmod.core.DiagLog.i("LudashiX11", "patchBinary: " + oldStr + " -> " + newStr + " OK");
+            }
+        } catch (Throwable t) {
+            com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchBinary failed for " + oldStr, t);
+        }
+    }
+
     private void patchLibxcbConnectSymbol(File rootDir) {
         // fd49-r7: libxcb is pulled in by winex11.so with BIND_NOW inside its own dlopen group,
         // so LD_PRELOAD cannot interpose its connect(). Rename the imported "connect" symbol in
@@ -605,6 +646,7 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         // fd49-r6: let libapi28compat write Wine-process probes (DISPLAY/TMPDIR/connect/XOpenDisplay) here.
         execEnvVars.put("WL_DIAG_FILE", com.winlator.cmod.core.DiagLog.getPath());
         patchLibxcbConnectSymbol(rootDir);
+        patchLibX11XcbImports(rootDir);
         com.winlator.cmod.core.DiagLog.i("LudashiX11", "Guest command: " + command);
         com.winlator.cmod.core.DiagLog.i("LudashiX11", "Guest env: DISPLAY=" + execEnvVars.get("DISPLAY")
                 + " WINEPREFIX=" + execEnvVars.get("WINEPREFIX")

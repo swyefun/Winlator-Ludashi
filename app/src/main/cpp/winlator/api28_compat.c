@@ -121,6 +121,98 @@ int connect(int fd, const struct sockaddr *addr, socklen_t len)
     return wconnec(fd, addr, len);
 }
 
+
+/* fd49-r8: wrappers for libX11's xcb imports (libX11 binds them from its own
+ * dlopen group, so rename the dynamic strings in imagefs/usr/lib/libX11.so.6.4.0
+ * to wcb_* and forward to the real libxcb functions). */
+static void *get_xcb_handle(void)
+{
+    static void *handle;
+    if (!handle) {
+        handle = dlopen("libxcb.so.1", RTLD_NOW | RTLD_NOLOAD);
+        if (!handle) {
+            handle = dlopen("/data/user/0/com.winlator.cmod/files/imagefs/usr/lib/libxcb.so.1",
+                            RTLD_NOW | RTLD_GLOBAL);
+        }
+        if (!handle) {
+            handle = dlopen("/data/data/com.winlator.cmod/files/imagefs/usr/lib/libxcb.so.1",
+                            RTLD_NOW | RTLD_GLOBAL);
+        }
+    }
+    return handle;
+}
+
+static void *get_xcb_sym(const char *name)
+{
+    void *h = get_xcb_handle();
+    if (!h) {
+        wine_probe_log("xcb dlopen failed for %s", name);
+        return NULL;
+    }
+    void *fn = dlsym(h, name);
+    if (!fn) wine_probe_log("xcb dlsym failed for %s", name);
+    return fn;
+}
+
+int wcb_parse_display(const char *name, char **host, char **protocol, int *display, int *screen)
+{
+    wine_probe_log("xcb_parse_display(name=%s)", name ? name : "(null)");
+    int (*real_fn)(const char *, char **, char **, int *, int *) =
+            (int (*)(const char *, char **, char **, int *, int *))get_xcb_sym("xcb_parse_display");
+    if (!real_fn) return 0;
+    errno = 0;
+    int ret = real_fn(name, host, protocol, display, screen);
+    int err = errno;
+    wine_probe_log("xcb_parse_display(%s) -> %d errno=%d host=%s protocol=%s display=%d screen=%d",
+                   name ? name : "(null)", ret, err,
+                   (ret && host && *host) ? *host : "(null)",
+                   (ret && protocol && *protocol) ? *protocol : "(null)",
+                   (ret && display) ? *display : -999,
+                   (ret && screen) ? *screen : -999);
+    errno = err;
+    return ret;
+}
+
+void *wcb_connect_to_display_with_auth_info(const char *displayname, void *auth_info, int *screenp)
+{
+    void *(*real_fn)(const char *, void *, int *) =
+            (void *(*)(const char *, void *, int *))get_xcb_sym("xcb_connect_to_display_with_auth_info");
+    errno = 0;
+    void *conn = real_fn ? real_fn(displayname, auth_info, screenp) : NULL;
+    int err = errno;
+    int has_err = -1, fd = -1;
+    if (conn) {
+        int (*has_err_fn)(void *) = (int (*)(void *))get_xcb_sym("xcb_connection_has_error");
+        int (*fd_fn)(void *) = (int (*)(void *))get_xcb_sym("xcb_get_file_descriptor");
+        if (has_err_fn) has_err = has_err_fn(conn);
+        if (fd_fn) fd = fd_fn(conn);
+    }
+    wine_probe_log("xcb_connect_to_display_with_auth_info(%s) -> %p errno=%d has_error=%d fd=%d",
+                   displayname ? displayname : "(null)", conn, err, has_err, fd);
+    errno = err;
+    return conn;
+}
+
+void *wcb_connect(const char *displayname, int *screenp)
+{
+    void *(*real_fn)(const char *, int *) =
+            (void *(*)(const char *, int *))get_xcb_sym("xcb_connect");
+    errno = 0;
+    void *conn = real_fn ? real_fn(displayname, screenp) : NULL;
+    int err = errno;
+    int has_err = -1, fd = -1;
+    if (conn) {
+        int (*has_err_fn)(void *) = (int (*)(void *))get_xcb_sym("xcb_connection_has_error");
+        int (*fd_fn)(void *) = (int (*)(void *))get_xcb_sym("xcb_get_file_descriptor");
+        if (has_err_fn) has_err = has_err_fn(conn);
+        if (fd_fn) fd = fd_fn(conn);
+    }
+    wine_probe_log("xcb_connect(%s) -> %p errno=%d has_error=%d fd=%d",
+                   displayname ? displayname : "(null)", conn, err, has_err, fd);
+    errno = err;
+    return conn;
+}
+
 void *XOpenDisplay(const char *name)
 {
     const char *disp = getenv("DISPLAY");
