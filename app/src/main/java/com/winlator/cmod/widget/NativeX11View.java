@@ -268,9 +268,9 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         java.io.File sock = new java.io.File(getContext().getFilesDir(), "imagefs/usr/tmp/.X11-unix/X0");
         android.net.LocalSocket s = new android.net.LocalSocket();
         try {
-            s.setNamespace(android.net.LocalSocketNamespace.FILESYSTEM);
-            s.setPath(sock.getAbsolutePath());
-            s.connect();
+            android.net.LocalSocketAddress addr = new android.net.LocalSocketAddress(
+                    sock.getAbsolutePath(), android.net.LocalSocketAddress.Namespace.FILESYSTEM);
+            s.connect(addr);
             com.winlator.cmod.core.DiagLog.i("LudashiX11", "LocalSocket self-probe connected path=" + sock.getAbsolutePath());
             try { s.close(); } catch (Throwable ignored) {}
         } catch (Throwable t) {
