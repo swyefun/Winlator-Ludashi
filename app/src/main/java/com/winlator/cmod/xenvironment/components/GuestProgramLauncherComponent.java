@@ -562,23 +562,41 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
             FileUtils.chmod(box64File, 0755);
         }
 
-        if (execEnvVars.get("WINEDEBUG").isEmpty())
-            execEnvVars.put("WINEDEBUG", "+winediag,+x11drv");
+        // fd49-r5: force Wine diagnostics on (container defaults may carry WINEDEBUG=-all,
+        // which hid the winex11 / XOpenDisplay failure from fd49-r3's run).
+        String previousWineDebug = execEnvVars.get("WINEDEBUG");
+        execEnvVars.put("WINEDEBUG", "-all,err+all,+winediag,+x11drv,+loaddll,+seh");
         com.winlator.cmod.core.DiagLog.i("LudashiX11", "Guest command: " + command);
         com.winlator.cmod.core.DiagLog.i("LudashiX11", "Guest env: DISPLAY=" + execEnvVars.get("DISPLAY")
                 + " WINEPREFIX=" + execEnvVars.get("WINEPREFIX")
+                + " previousWINEDEBUG=" + previousWineDebug
                 + " WINEDEBUG=" + execEnvVars.get("WINEDEBUG")
+                + " TMPDIR=" + execEnvVars.get("TMPDIR")
                 + " WINLOADER=" + execEnvVars.get("WINLOADER")
                 + " WINE_FORCE_SSBS=" + execEnvVars.get("WINE_FORCE_SSBS")
                 + " LD_PRELOAD=" + execEnvVars.get("LD_PRELOAD"));
-        return ProcessHelper.exec(command, execEnvVars.toStringArray(), rootDir, (status) -> {
+        try {
+            File xdir = new File(rootDir, "usr/tmp/.X11-unix");
+            File xsock = new File(xdir, "X0");
+            File x11lib = new File(rootDir, "usr/lib/libX11.so");
+            File xlibProc = new File("/proc/net/unix");
+            com.winlator.cmod.core.DiagLog.i("LudashiX11", "X11 paths: rootDir=" + rootDir.getAbsolutePath()
+                    + " xdir=" + xdir.getAbsolutePath() + " dirExists=" + xdir.exists()
+                    + " sockExists=" + xsock.exists() + " sockLen=" + xsock.length()
+                    + " libX11=" + x11lib.exists() + " /proc/net/unix=" + xlibProc.canRead());
+        } catch (Throwable t) {
+            com.winlator.cmod.core.DiagLog.e("LudashiX11", "X11 paths check failed", t);
+        }
+        int launchedPid = ProcessHelper.exec(command, execEnvVars.toStringArray(), rootDir, (status) -> {
             synchronized (lock) {
                 pid = -1;
             }
-
+            com.winlator.cmod.core.DiagLog.i("LudashiX11", "guest program exited status=" + status);
             if (terminationCallback != null)
                 terminationCallback.call(status);
         });
+        com.winlator.cmod.core.DiagLog.i("LudashiX11", "guest program launched pid=" + launchedPid);
+        return launchedPid;
     }
 
     static void configureDisplayXEnvironment(EnvVars execEnvVars, Container container, Shortcut shortcut) {

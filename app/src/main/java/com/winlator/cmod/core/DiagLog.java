@@ -85,4 +85,50 @@ public final class DiagLog {
         t.printStackTrace(new PrintWriter(sw));
         return sw.toString();
     }
+
+    /** fd49-r5: dump same-uid wine-like processes and X11 unix sockets for hang diagnosis. */
+    public static void dumpProcSnapshot(String why) {
+        try {
+            StringBuilder sb = new StringBuilder("proc snapshot " + why + ":");
+            File proc = new File("/proc");
+            File[] entries = proc.listFiles();
+            if (entries != null) {
+                for (File e : entries) {
+                    String name = e.getName();
+                    if (name.isEmpty() || !Character.isDigit(name.charAt(0))) continue;
+                    try {
+                        String cmd = readTrim(new File(e, "cmdline"), 256).replace('\0', ' ').trim();
+                        if (cmd.isEmpty()) continue;
+                        String low = cmd.toLowerCase(Locale.US);
+                        if (!(low.contains("wine") || low.contains("wfm") || low.contains("explorer")
+                                || low.contains("winhandler") || low.contains("services.exe") || low.contains("conhost"))) continue;
+                        String stat = readTrim(new File(e, "stat"), 256);
+                        String wchan = readTrim(new File(e, "wchan"), 64);
+                        sb.append("\n  pid=").append(name).append(" wchan=").append(wchan)
+                          .append(" stat=").append(stat).append(" cmd=").append(cmd);
+                    } catch (Throwable ignored) {}
+                }
+            }
+            String unix = readTrim(new File("/proc/net/unix"), 65536);
+            sb.append("\n  /proc/net/unix X0/wine lines:");
+            for (String line : unix.split("\n")) {
+                if (line.contains("X0") || line.toLowerCase(Locale.US).contains("wine") || line.contains("X11"))
+                    sb.append("\n    ").append(line);
+            }
+            i("LudashiX11", sb.toString());
+        } catch (Throwable t) {
+            e("LudashiX11", "dumpProcSnapshot failed", t);
+        }
+    }
+
+    private static String readTrim(File f, int max) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] buf = new byte[max];
+            int n = in.read(buf);
+            if (n <= 0) return "";
+            return new String(buf, 0, n, "UTF-8");
+        } catch (Throwable t) {
+            return "";
+        }
+    }
 }

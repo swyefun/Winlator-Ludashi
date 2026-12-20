@@ -146,6 +146,9 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                 if ((startupTicks % 20) == 0) {
                     com.winlator.cmod.core.DiagLog.i("LudashiX11", "startupCheck t=" + (startupTicks / 10) + "s started=" + started
                             + " backend=" + getBackendName() + " content=" + (started && nativeStartupContent(handle)));
+                    if (startupTicks > 0 && (startupTicks % 100) == 0) {
+                        com.winlator.cmod.core.DiagLog.dumpProcSnapshot("t=" + (startupTicks / 10) + "s");
+                    }
                 }
                 startupTicks++;
             }
