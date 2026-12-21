@@ -26,6 +26,8 @@
 #include <dlfcn.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <signal.h>
+#include <pthread.h>
 #include <android/log.h>
 
 #define TAG "API28COMPAT"
@@ -606,6 +608,99 @@ int posix_spawnp(pid_t *pid, const char *file,
                  char *const argv[], char *const envp[])
 {
     return compat_spawn_common(pid, file, 1, actions, attr, argv, envp);
+}
+
+/* ------------------------------------------------------------------------- */
+/* fd49-r14: remaining API 28 (LIBC_P) / API 29 (LIBC_Q) / API 30 (LIBC_R)   */
+/* symbols needed by imagefs libXext/libX11 (reallocarray@LIBC_Q) and glib.  */
+/* ------------------------------------------------------------------------- */
+
+struct compat_spawnattr {
+    short flags;
+    sigset_t sigdefault;
+};
+
+int posix_spawnattr_init(posix_spawnattr_t *attr)
+{
+    if (!attr) return EINVAL;
+    struct compat_spawnattr *a = calloc(1, sizeof(*a));
+    if (!a) return ENOMEM;
+    *attr = a;
+    return 0;
+}
+
+int posix_spawnattr_destroy(posix_spawnattr_t *attr)
+{
+    if (!attr) return EINVAL;
+    free(*attr);
+    *attr = NULL;
+    return 0;
+}
+
+int posix_spawnattr_setflags(posix_spawnattr_t *attr, short flags)
+{
+    if (!attr || !*attr) return EINVAL;
+    ((struct compat_spawnattr *)*attr)->flags = flags;
+    return 0;
+}
+
+int posix_spawnattr_setsigdefault(posix_spawnattr_t *attr, const sigset_t *sigset)
+{
+    if (!attr || !*attr || !sigset) return EINVAL;
+    ((struct compat_spawnattr *)*attr)->sigdefault = *sigset;
+    return 0;
+}
+
+int pthread_attr_setinheritsched(pthread_attr_t *attr, int inheritsched)
+{
+    (void)attr;
+    (void)inheritsched;
+    return 0;
+}
+
+int pthread_mutexattr_setprotocol(pthread_mutexattr_t *attr, int protocol)
+{
+    (void)attr;
+    (void)protocol;
+    return 0;
+}
+
+ssize_t getrandom(void *buf, size_t buflen, unsigned int flags);
+
+int getentropy(void *buf, size_t len)
+{
+    if (len > 256) {
+        errno = EIO;
+        return -1;
+    }
+    if (!buf && len) {
+        errno = EFAULT;
+        return -1;
+    }
+    ssize_t r = getrandom(buf, len, 0);
+    if (r != (ssize_t)len) {
+        if (r >= 0) errno = EIO;
+        return -1;
+    }
+    return 0;
+}
+
+void endprotoent(void)
+{
+}
+
+void __fseterr(FILE *fp)
+{
+    (void)fp;
+}
+
+void *reallocarray(void *ptr, size_t nmemb, size_t size)
+{
+    if (size && nmemb > (size_t)-1 / size) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    return realloc(ptr, nmemb * size);
 }
 
 /* ------------------------------------------------------------------------- */

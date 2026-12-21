@@ -15,7 +15,25 @@ LIBC_P {
     posix_spawn_file_actions_addopen;
     posix_spawn_file_actions_addclose;
     posix_spawn_file_actions_adddup2;
+    posix_spawnattr_init;
+    posix_spawnattr_destroy;
+    posix_spawnattr_setflags;
+    posix_spawnattr_setsigdefault;
+    pthread_attr_setinheritsched;
+    pthread_mutexattr_setprotocol;
     getrandom;
+    getentropy;
+    endprotoent;
+    __fseterr;
+};
+
+LIBC_Q {
+  global:
+    reallocarray;
+};
+
+LIBC_R {
+  global:
     memfd_create;
   local:
     *;
