@@ -70,6 +70,26 @@ jobs:
           echo "LUDASHI_KEYSTORE_PATH=$GITHUB_WORKSPACE/.github/fd49-test.p12" >> "$GITHUB_ENV"
           echo "LUDASHI_STORE_PASSWORD=fd49test" >> "$GITHUB_ENV"
 
+      - name: Convert ImageFS packed relative relocations for API 27 bionic
+        run: |
+          set -euo pipefail
+          OUT=app/src/main/assets/imagefs.tar.zst
+          PARTS_DIR="$RUNNER_TEMP/imagefs_parts"
+          mkdir -p "$PARTS_DIR"
+          : > "$PARTS_DIR/imagefs.tar.zst"
+          for i in 0 1; do
+            part=$(printf 'imagefs.tar.zst.%02d' "$i")
+            curl --retry 3 -fL "https://raw.githubusercontent.com/Other-backup/winlator-imagefs-v2/main/$part" -o "$PARTS_DIR/$part"
+            cat "$PARTS_DIR/$part" >> "$PARTS_DIR/imagefs.tar.zst"
+          done
+          rm -rf "$RUNNER_TEMP/imagefs_root"
+          mkdir -p "$RUNNER_TEMP/imagefs_root"
+          zstd -dc "$PARTS_DIR/imagefs.tar.zst" | tar -x -C "$RUNNER_TEMP/imagefs_root"
+          python3 .github/scripts/fix_imagefs_relr.py "$RUNNER_TEMP/imagefs_root"
+          tar -C "$RUNNER_TEMP/imagefs_root" -cf - . | zstd -T0 -3 -o "$OUT"
+          ls -l "$OUT"
+          rm -rf "$RUNNER_TEMP/imagefs_parts" "$RUNNER_TEMP/imagefs_root"
+
       - name: Build release APK
         run: >-
           bash gradlew assembleRelease --no-daemon --max-workers=2
