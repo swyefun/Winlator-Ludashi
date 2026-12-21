@@ -45,7 +45,7 @@ static void hook_log(const char *fmt, ...)
 
 int wInitThreads(void);
 void *wOpenDisplay(const char *name);
-int wcb_parse_display(const char *name, char **host, char **protocol, int *display, int *screen);
+int wcb_parse_display(const char *name, char **host, int *display, int *screen);
 void *wcb_connect(const char *displayname, int *screenp);
 
 __attribute__((constructor))
@@ -153,27 +153,36 @@ void *wOpenDisplay(const char *name)
     return d;
 }
 
-int wcb_parse_display(const char *name, char **host, char **protocol, int *display, int *screen)
+int wcb_parse_display(const char *name, char **host, int *display, int *screen)
 {
-    hook_log("xcb_parse_display(name=%s)", name ? name : "(null)");
-    int (*real_fn)(const char *, char **, char **, int *, int *) =
-            (int (*)(const char *, char **, char **, int *, int *))get_xcb_sym("xcb_parse_display");
+    /* fd49-r18: this imagefs libxcb exports the 4-arg form
+     * (name, host, displayp, screenp) -- libX11's call site passes 4 regs.
+     * The old 5-arg hook treated &display as a char** and dereferenced
+     * stack garbage as %s, crashing vsnprintf. */
+    hook_log("xcb_parse_display(name=%s) hostp=%p displayp=%p screenp=%p",
+             name ? name : "(null)", (void *)host, (void *)display, (void *)screen);
+    int (*real_fn)(const char *, char **, int *, int *) =
+            (int (*)(const char *, char **, int *, int *))get_xcb_sym("xcb_parse_display");
     if (!real_fn) return 0;
     errno = 0;
-    int ret = real_fn(name, host, protocol, display, screen);
+    int ret = real_fn(name, host, display, screen);
     int err = errno;
-    hook_log("xcb_parse_display(%s) -> %d errno=%d host=%s protocol=%s display=%d screen=%d",
-             name ? name : "(null)", ret, err,
-             (ret && host && *host) ? *host : "(null)",
-             (ret && protocol && *protocol) ? *protocol : "(null)",
-             (ret && display) ? *display : -999,
-             (ret && screen) ? *screen : -999);
+    const char *hs = "(null)";
+    if (ret && host && *host) hs = *host;
+    int dv = (ret && display) ? *display : -999;
+    int sv = (ret && screen) ? *screen : -999;
+    hook_log("xcb_parse_display(%s) -> %d errno=%d host=%s display=%d screen=%d",
+             name ? name : "(null)", ret, err, hs, dv, sv);
     errno = err;
     return ret;
 }
 
 void *wcb_connect_to_display_with_auth_info(const char *displayname, void *auth_info, int *screenp)
 {
+    hook_log("xcb_connect_to_display_with_auth_info enter name=%s auth=%p[namesz=%d datasz=%d] screenp=%p",
+             displayname ? displayname : "(null)", auth_info,
+             auth_info ? ((int *)auth_info)[0] : -1, auth_info ? ((int *)auth_info)[1] : -1,
+             (void *)screenp);
     void *(*real_fn)(const char *, void *, int *) =
             (void *(*)(const char *, void *, int *))get_xcb_sym("xcb_connect_to_display_with_auth_info");
     errno = 0;
@@ -194,6 +203,7 @@ void *wcb_connect_to_display_with_auth_info(const char *displayname, void *auth_
 
 void *wcb_connect(const char *displayname, int *screenp)
 {
+    hook_log("xcb_connect enter name=%s screenp=%p", displayname ? displayname : "(null)", (void *)screenp);
     void *(*real_fn)(const char *, int *) =
             (void *(*)(const char *, int *))get_xcb_sym("xcb_connect");
     errno = 0;
