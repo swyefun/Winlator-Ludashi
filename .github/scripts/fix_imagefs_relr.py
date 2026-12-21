@@ -9,6 +9,7 @@ Rewrites ELF64 files in place; non-ELF and files without RELR are skipped.
 import os, struct, sys
 
 DT_NULL = 0
+DT_BIND_NOW = 24
 DT_RELA = 7
 DT_RELASZ = 8
 DT_RELAENT = 9
@@ -82,7 +83,8 @@ def convert(path):
     for a in targets:
         o = v2o(a)
         addend, = struct.unpack_from('<Q', data, o)
-        new_relas += struct.pack('<QQq', a, R_AARCH64_RELATIVE << 32, addend)
+        # ELF64 r_info = (sym << 32) | type; sym=0, type=R_AARCH64_RELATIVE
+        new_relas += struct.pack('<QQq', a, R_AARCH64_RELATIVE, addend)
 
     old_relas = bytes(data[v2o(rela_vaddr):v2o(rela_vaddr) + rela_sz]) if rela_vaddr else b''
     table = old_relas + bytes(new_relas)
@@ -115,10 +117,12 @@ def convert(path):
         struct.pack_into('<qQ', data, tags[DT_RELASZ][0], DT_RELASZ, len(table))
         if DT_RELAENT in tags:
             struct.pack_into('<qQ', data, tags[DT_RELAENT][0], DT_RELAENT, 24)
-        struct.pack_into('<qQ', data, tags[DT_ANDROID_RELR][0], DT_ANDROID_RELR, 0)
-        struct.pack_into('<qQ', data, tags[DT_ANDROID_RELRSZ][0], DT_ANDROID_RELRSZ, 0)
+        # turn the three RELR tags into harmless DT_BIND_NOW entries instead of
+        # leaving unknown-tag values pointing at nothing
+        struct.pack_into('<qQ', data, tags[DT_ANDROID_RELR][0], DT_BIND_NOW, 0)
+        struct.pack_into('<qQ', data, tags[DT_ANDROID_RELRSZ][0], DT_BIND_NOW, 0)
         if DT_ANDROID_RELRENT in tags:
-            struct.pack_into('<qQ', data, tags[DT_ANDROID_RELRENT][0], DT_ANDROID_RELRENT, 8)
+            struct.pack_into('<qQ', data, tags[DT_ANDROID_RELRENT][0], DT_BIND_NOW, 0)
     else:
         # no DT_RELA present: reuse the three now-unused RELR tag slots
         if DT_ANDROID_RELRENT not in tags or DT_ANDROID_RELRSZ not in tags:
