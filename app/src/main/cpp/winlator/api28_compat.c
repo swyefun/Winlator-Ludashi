@@ -35,20 +35,14 @@ static void wine_probe_log(const char *fmt, ...);
 __attribute__((constructor))
 static void api28_compat_ctor(void)
 {
-    __android_log_print(ANDROID_LOG_INFO, TAG,
-                        "loaded: posix_spawn/file_actions/getrandom/memfd_create shim active");
+    /* fd49-r13: file-logging only. Never call __android_log_print here or from
+       wconnec()/wine_probe_log(): liblog itself calls connect(/dev/socket/logdw),
+       which re-enters our connect()@LIBC wrapper -> infinite recursion/deadlock. */
     const char *disp = getenv("DISPLAY");
     const char *tmp = getenv("TMPDIR");
     wine_probe_log("ctor uid=%d DISPLAY=%s TMPDIR=%s", (int)getuid(),
                    disp ? disp : "(null)", tmp ? tmp : "(null)");
-    void *h = dlopen("libx11hooks.so", RTLD_NOW | RTLD_NOLOAD);
-    wine_probe_log("probe x11hooks noload=%p dlsym=%p/%p/%p dlsym_h=%p/%p/%p",
-                   h, dlsym(RTLD_DEFAULT, "wInitThreads"), dlsym(RTLD_DEFAULT, "wOpenDisplay"),
-                   dlsym(RTLD_DEFAULT, "wcb_parse_display"),
-                   h ? dlsym(h, "wInitThreads") : 0, h ? dlsym(h, "wOpenDisplay") : 0,
-                   h ? dlsym(h, "wcb_parse_display") : 0);
 }
-
 
 /* fd49-r6: file-logged probes for Wine X11/socket troubleshooting. */
 static void wine_probe_log(const char *fmt, ...)
@@ -65,7 +59,6 @@ static void wine_probe_log(const char *fmt, ...)
     if (m < 0) return;
     size_t total = (size_t)n + (size_t)m;
     if (total >= sizeof(line) - 1) total = sizeof(line) - 2;
-    __android_log_print(ANDROID_LOG_INFO, "WineProbe", "%s", line);
     line[total++] = '\n';
     int fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0666);
     if (fd >= 0) {

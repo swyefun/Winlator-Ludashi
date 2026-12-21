@@ -19,7 +19,6 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
-#include <android/log.h>
 
 static void hook_log(const char *fmt, ...)
 {
@@ -36,7 +35,6 @@ static void hook_log(const char *fmt, ...)
     size_t total = (size_t)n + (size_t)m;
     if (total >= sizeof(line) - 1) total = sizeof(line) - 2;
     line[total++] = '\n';
-    __android_log_print(ANDROID_LOG_INFO, "WineProbe", "%s", line);
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd >= 0) {
         ssize_t unused = write(fd, line, total);
@@ -56,9 +54,6 @@ static void x11hooks_ctor(void)
     hook_log("x11hooks ctor pid=%d", (int)getpid());
     hook_log("x11hooks exports: wInitThreads=%p wOpenDisplay=%p wcb_parse_display=%p wcb_connect=%p",
              (void *)wInitThreads, (void *)wOpenDisplay, (void *)wcb_parse_display, (void *)wcb_connect);
-    hook_log("x11hooks dlsym(RTLD_DEFAULT): wInitThreads=%p wOpenDisplay=%p wcb_parse_display=%p",
-             dlsym(RTLD_DEFAULT, "wInitThreads"), dlsym(RTLD_DEFAULT, "wOpenDisplay"),
-             dlsym(RTLD_DEFAULT, "wcb_parse_display"));
 }
 
 static void *get_x11_handle(void)
