@@ -35,7 +35,76 @@
 
 static void wine_probe_log(const char *fmt, ...);
 
-/* fd49-r19: wineserver crash diagnostics. */
+/* fd49-r19/r20: wineserver crash diagnostics.
+ * Raw syscall-only logging inside the signal handler (no snprintf/malloc/dladdr),
+ * because the handler may fire with a corrupted heap. Also covers the case where
+ * wineserver forks its daemon child (altstack/sigaction inherited, handled in
+ * atfork child) and SIGPIPE/SIGTERM/SIGSYS/SIGTRAP that r19 missed. */
+static int ws_is_server = 0;
+
+static void ws_raw_puts(int fd, const char *s)
+{
+    size_t n = 0;
+    while (s[n]) n++;
+    while (n) {
+        ssize_t w = syscall(SYS_write, fd, s, n);
+        if (w <= 0) break;
+        s += w; n -= (size_t)w;
+    }
+}
+
+static void ws_raw_dec(int fd, long v)
+{
+    char b[24];
+    int i = sizeof(b) - 1;
+    unsigned long u;
+    b[i] = 0;
+    if (v < 0) u = (unsigned long)(-v); else u = (unsigned long)v;
+    if (!u) b[--i] = '0';
+    while (u && i > 0) { b[--i] = (char)('0' + (u % 10)); u /= 10; }
+    if (v < 0 && i > 0) b[--i] = '-';
+    ws_raw_puts(fd, b + i);
+}
+
+static void ws_raw_hex(int fd, unsigned long v)
+{
+    char b[20];
+    int i;
+    b[0] = '0'; b[1] = 'x';
+    for (i = 0; i < 16; i++) {
+        int d = (int)((v >> (60 - 4 * i)) & 0xf);
+        b[2 + i] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+    }
+    b[18] = 0;
+    ws_raw_puts(fd, b);
+}
+
+static int ws_open_log_raw(void)
+{
+    const char *path = getenv("WL_DIAG_FILE");
+    if (!path || !*path) return -1;
+    return (int)syscall(SYS_openat, AT_FDCWD, path,
+                        O_WRONLY | O_APPEND | O_CREAT, 0666);
+}
+
+static void ws_dump_maps(int fd)
+{
+    int m = (int)syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY, 0);
+    if (m < 0) return;
+    char buf[1024];
+    for (;;) {
+        long n = syscall(SYS_read, m, buf, sizeof(buf));
+        if (n <= 0) break;
+        long off = 0;
+        while (off < n) {
+            long w = syscall(SYS_write, fd, buf + off, (size_t)(n - off));
+            if (w <= 0) break;
+            off += w;
+        }
+    }
+    syscall(SYS_close, m);
+}
+
 static void ws_crash_handler(int sig, siginfo_t *si, void *uctx)
 {
     ucontext_t *uc = (ucontext_t *)uctx;
@@ -50,41 +119,115 @@ static void ws_crash_handler(int sig, siginfo_t *si, void *uctx)
     x1 = (unsigned long)uc->uc_mcontext.regs[1];
     x2 = (unsigned long)uc->uc_mcontext.regs[2];
 #endif
-    Dl_info di;
-    const char *fname = "?";
-    unsigned long off = 0;
-    if (dladdr((void *)pc, &di) && di.dli_fname) {
-        fname = di.dli_fname;
-        off = (unsigned long)pc - (unsigned long)di.dli_fbase;
+    long pid = syscall(SYS_getpid);
+    int fd = ws_open_log_raw();
+    if (fd >= 0) {
+        ws_raw_puts(fd, "I/WineProbe["); ws_raw_dec(fd, pid);
+        ws_raw_puts(fd, "]: WS_CRASH sig="); ws_raw_dec(fd, sig);
+        ws_raw_puts(fd, " code="); ws_raw_dec(fd, si ? si->si_code : -1);
+        ws_raw_puts(fd, " addr="); ws_raw_hex(fd, (unsigned long)(si ? si->si_addr : 0));
+        ws_raw_puts(fd, " pc="); ws_raw_hex(fd, pc);
+        ws_raw_puts(fd, " sp="); ws_raw_hex(fd, sp);
+        ws_raw_puts(fd, " lr="); ws_raw_hex(fd, lr);
+        ws_raw_puts(fd, " fp="); ws_raw_hex(fd, fp);
+        ws_raw_puts(fd, " x0="); ws_raw_hex(fd, x0);
+        ws_raw_puts(fd, " x1="); ws_raw_hex(fd, x1);
+        ws_raw_puts(fd, " x2="); ws_raw_hex(fd, x2);
+        ws_raw_puts(fd, " far="); ws_raw_hex(fd, far);
+        ws_raw_puts(fd, "\nWS_MAPS_BEGIN\n");
+        ws_dump_maps(fd);
+        ws_raw_puts(fd, "\nWS_MAPS_END\n");
+        syscall(SYS_close, fd);
     }
-    wine_probe_log("WS_CRASH sig=%d code=%d addr=%p pc=%p sp=%p lr=%p fp=%p x0=%p x1=%p x2=%p",
-                   sig, si ? si->si_code : -1, si ? si->si_addr : 0,
-                   (void *)pc, (void *)sp, (void *)lr, (void *)fp,
-                   (void *)x0, (void *)x1, (void *)x2);
-    wine_probe_log("WS_CRASH pc_lib=%s off=0x%lx", fname, off);
-    if (si) wine_probe_log("WS_CRASH si_addr=%p far=%p", si->si_addr, (void *)far);
-    _exit(128 + sig);
+    syscall(SYS_exit_group, 128 + sig);
+    for (;;) {}
+}
+
+static char ws_altstack[131072];
+
+static void ws_install_altstack(void)
+{
+    stack_t ss;
+    ss.ss_sp = ws_altstack;
+    ss.ss_size = sizeof(ws_altstack);
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+}
+
+static void ws_install_one(int sig, struct sigaction *sa)
+{
+    sigaction(sig, sa, NULL);
 }
 
 static void ws_install_crash_handlers(void)
 {
-    static char altstack[65536];
-    stack_t ss;
-    ss.ss_sp = altstack;
-    ss.ss_size = sizeof(altstack);
-    ss.ss_flags = 0;
-    sigaltstack(&ss, NULL);
+    ws_install_altstack();
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = ws_crash_handler;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, NULL);
-    sigaction(SIGBUS, &sa, NULL);
-    sigaction(SIGABRT, &sa, NULL);
-    sigaction(SIGILL, &sa, NULL);
-    sigaction(SIGFPE, &sa, NULL);
-    wine_probe_log("ws diag: crash handlers installed");
+    ws_install_one(SIGSEGV, &sa);
+    ws_install_one(SIGBUS, &sa);
+    ws_install_one(SIGABRT, &sa);
+    ws_install_one(SIGILL, &sa);
+    ws_install_one(SIGFPE, &sa);
+    ws_install_one(SIGTRAP, &sa);
+    ws_install_one(SIGSYS, &sa);
+    ws_install_one(SIGPIPE, &sa);
+    ws_install_one(SIGTERM, &sa);
+    ws_install_one(SIGINT, &sa);
+    ws_install_one(SIGQUIT, &sa);
+    ws_install_one(SIGHUP, &sa);
+    ws_install_one(SIGALRM, &sa);
+    ws_install_one(SIGUSR1, &sa);
+    ws_install_one(SIGUSR2, &sa);
+    wine_probe_log("ws diag: crash handlers installed pid=%d", (int)getpid());
+}
+
+static void ws_atfork_child(void)
+{
+    if (!ws_is_server) return;
+    ws_install_altstack();
+    wine_probe_log("WS_FORKCHILD pid=%d ppid=%d", (int)getpid(), (int)getppid());
+}
+
+void exit(int status)
+{
+    static void (*real_exit)(int);
+    if (ws_is_server) {
+        int fd = ws_open_log_raw();
+        if (fd >= 0) {
+            ws_raw_puts(fd, "I/WineProbe[");
+            ws_raw_dec(fd, (long)syscall(SYS_getpid));
+            ws_raw_puts(fd, "]: WS_EXIT status=");
+            ws_raw_dec(fd, status);
+            ws_raw_puts(fd, "\n");
+            syscall(SYS_close, fd);
+        }
+    }
+    if (!real_exit) real_exit = (void (*)(int))dlsym(RTLD_NEXT, "exit");
+    real_exit(status);
+    __builtin_unreachable();
+}
+
+void _exit(int status)
+{
+    static void (*real_under_exit)(int);
+    if (ws_is_server) {
+        int fd = ws_open_log_raw();
+        if (fd >= 0) {
+            ws_raw_puts(fd, "I/WineProbe[");
+            ws_raw_dec(fd, (long)syscall(SYS_getpid));
+            ws_raw_puts(fd, "]: WS_EXIT _exit status=");
+            ws_raw_dec(fd, status);
+            ws_raw_puts(fd, "\n");
+            syscall(SYS_close, fd);
+        }
+    }
+    if (!real_under_exit) real_under_exit = (void (*)(int))dlsym(RTLD_NEXT, "_exit");
+    real_under_exit(status);
+    __builtin_unreachable();
 }
 
 __attribute__((constructor))
@@ -110,7 +253,8 @@ static void api28_compat_ctor(void)
                    comm, (int)getpid(), (int)getppid(),
                    disp ? disp : "(null)", tmp ? tmp : "(null)");
     if (strcmp(comm, "wineserver") == 0) {
-        wine_probe_log("ws diag: wineserver ctor pid=%d", (int)getpid());
+        ws_is_server = 1;
+        pthread_atfork(NULL, NULL, ws_atfork_child);
         ws_install_crash_handlers();
     }
 }
