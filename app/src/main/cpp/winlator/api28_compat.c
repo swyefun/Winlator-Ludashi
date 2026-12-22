@@ -28,11 +28,64 @@
 #include <sys/un.h>
 #include <signal.h>
 #include <pthread.h>
+#include <ucontext.h>
 #include <android/log.h>
 
 #define TAG "API28COMPAT"
 
 static void wine_probe_log(const char *fmt, ...);
+
+/* fd49-r19: wineserver crash diagnostics. */
+static void ws_crash_handler(int sig, siginfo_t *si, void *uctx)
+{
+    ucontext_t *uc = (ucontext_t *)uctx;
+    unsigned long pc = 0, sp = 0, lr = 0, fp = 0, far = 0, x0 = 0, x1 = 0, x2 = 0;
+#ifdef __aarch64__
+    pc = (unsigned long)uc->uc_mcontext.pc;
+    sp = (unsigned long)uc->uc_mcontext.sp;
+    far = (unsigned long)uc->uc_mcontext.fault_address;
+    lr = (unsigned long)uc->uc_mcontext.regs[30];
+    fp = (unsigned long)uc->uc_mcontext.regs[29];
+    x0 = (unsigned long)uc->uc_mcontext.regs[0];
+    x1 = (unsigned long)uc->uc_mcontext.regs[1];
+    x2 = (unsigned long)uc->uc_mcontext.regs[2];
+#endif
+    Dl_info di;
+    const char *fname = "?";
+    unsigned long off = 0;
+    if (dladdr((void *)pc, &di) && di.dli_fname) {
+        fname = di.dli_fname;
+        off = (unsigned long)pc - (unsigned long)di.dli_fbase;
+    }
+    wine_probe_log("WS_CRASH sig=%d code=%d addr=%p pc=%p sp=%p lr=%p fp=%p x0=%p x1=%p x2=%p",
+                   sig, si ? si->si_code : -1, si ? si->si_addr : 0,
+                   (void *)pc, (void *)sp, (void *)lr, (void *)fp,
+                   (void *)x0, (void *)x1, (void *)x2);
+    wine_probe_log("WS_CRASH pc_lib=%s off=0x%lx", fname, off);
+    if (si) wine_probe_log("WS_CRASH si_addr=%p far=%p", si->si_addr, (void *)far);
+    _exit(128 + sig);
+}
+
+static void ws_install_crash_handlers(void)
+{
+    static char altstack[65536];
+    stack_t ss;
+    ss.ss_sp = altstack;
+    ss.ss_size = sizeof(altstack);
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = ws_crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+    wine_probe_log("ws diag: crash handlers installed");
+}
 
 __attribute__((constructor))
 static void api28_compat_ctor(void)
@@ -42,8 +95,24 @@ static void api28_compat_ctor(void)
        which re-enters our connect()@LIBC wrapper -> infinite recursion/deadlock. */
     const char *disp = getenv("DISPLAY");
     const char *tmp = getenv("TMPDIR");
-    wine_probe_log("ctor uid=%d DISPLAY=%s TMPDIR=%s", (int)getuid(),
+    char comm[32];
+    comm[0] = 0;
+    int cfd = open("/proc/self/comm", O_RDONLY);
+    if (cfd >= 0) {
+        ssize_t cn = read(cfd, comm, sizeof(comm) - 1);
+        close(cfd);
+        if (cn > 0) {
+            comm[cn] = 0;
+            while (cn > 0 && (comm[cn-1] == '\n' || comm[cn-1] == '\r')) comm[--cn] = 0;
+        }
+    }
+    wine_probe_log("ctor uid=%d comm=%s pid=%d ppid=%d DISPLAY=%s TMPDIR=%s", (int)getuid(),
+                   comm, (int)getpid(), (int)getppid(),
                    disp ? disp : "(null)", tmp ? tmp : "(null)");
+    if (strcmp(comm, "wineserver") == 0) {
+        wine_probe_log("ws diag: wineserver ctor pid=%d", (int)getpid());
+        ws_install_crash_handlers();
+    }
 }
 
 /* fd49-r6: file-logged probes for Wine X11/socket troubleshooting. */
