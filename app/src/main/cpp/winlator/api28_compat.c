@@ -40,6 +40,22 @@ static void wine_probe_log(const char *fmt, ...);
  * because the handler may fire with a corrupted heap. Also covers the case where
  * wineserver forks its daemon child (altstack/sigaction inherited, handled in
  * atfork child) and SIGPIPE/SIGTERM/SIGSYS/SIGTRAP that r19 missed. */
+#if defined(__aarch64__)
+#define WS_SYS_read 63
+#define WS_SYS_write 64
+#define WS_SYS_openat 56
+#define WS_SYS_close 57
+#define WS_SYS_getpid 172
+#define WS_SYS_exit_group 94
+#else
+#define WS_SYS_read __NR_read
+#define WS_SYS_write __NR_write
+#define WS_SYS_openat __NR_openat
+#define WS_SYS_close __NR_close
+#define WS_SYS_getpid __NR_getpid
+#define WS_SYS_exit_group __NR_exit_group
+#endif
+
 static int ws_is_server = 0;
 
 static void ws_raw_puts(int fd, const char *s)
@@ -47,7 +63,7 @@ static void ws_raw_puts(int fd, const char *s)
     size_t n = 0;
     while (s[n]) n++;
     while (n) {
-        ssize_t w = syscall(SYS_write, fd, s, n);
+        ssize_t w = syscall(WS_SYS_write, fd, s, n);
         if (w <= 0) break;
         s += w; n -= (size_t)w;
     }
@@ -83,26 +99,26 @@ static int ws_open_log_raw(void)
 {
     const char *path = getenv("WL_DIAG_FILE");
     if (!path || !*path) return -1;
-    return (int)syscall(SYS_openat, AT_FDCWD, path,
+    return (int)syscall(WS_SYS_openat, AT_FDCWD, path,
                         O_WRONLY | O_APPEND | O_CREAT, 0666);
 }
 
 static void ws_dump_maps(int fd)
 {
-    int m = (int)syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY, 0);
+    int m = (int)syscall(WS_SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY, 0);
     if (m < 0) return;
     char buf[1024];
     for (;;) {
-        long n = syscall(SYS_read, m, buf, sizeof(buf));
+        long n = syscall(WS_SYS_read, m, buf, sizeof(buf));
         if (n <= 0) break;
         long off = 0;
         while (off < n) {
-            long w = syscall(SYS_write, fd, buf + off, (size_t)(n - off));
+            long w = syscall(WS_SYS_write, fd, buf + off, (size_t)(n - off));
             if (w <= 0) break;
             off += w;
         }
     }
-    syscall(SYS_close, m);
+    syscall(WS_SYS_close, m);
 }
 
 static void ws_crash_handler(int sig, siginfo_t *si, void *uctx)
@@ -119,7 +135,7 @@ static void ws_crash_handler(int sig, siginfo_t *si, void *uctx)
     x1 = (unsigned long)uc->uc_mcontext.regs[1];
     x2 = (unsigned long)uc->uc_mcontext.regs[2];
 #endif
-    long pid = syscall(SYS_getpid);
+    long pid = syscall(WS_SYS_getpid);
     int fd = ws_open_log_raw();
     if (fd >= 0) {
         ws_raw_puts(fd, "I/WineProbe["); ws_raw_dec(fd, pid);
@@ -137,9 +153,9 @@ static void ws_crash_handler(int sig, siginfo_t *si, void *uctx)
         ws_raw_puts(fd, "\nWS_MAPS_BEGIN\n");
         ws_dump_maps(fd);
         ws_raw_puts(fd, "\nWS_MAPS_END\n");
-        syscall(SYS_close, fd);
+        syscall(WS_SYS_close, fd);
     }
-    syscall(SYS_exit_group, 128 + sig);
+    syscall(WS_SYS_exit_group, 128 + sig);
     for (;;) {}
 }
 
@@ -199,11 +215,11 @@ void exit(int status)
         int fd = ws_open_log_raw();
         if (fd >= 0) {
             ws_raw_puts(fd, "I/WineProbe[");
-            ws_raw_dec(fd, (long)syscall(SYS_getpid));
+            ws_raw_dec(fd, (long)syscall(WS_SYS_getpid));
             ws_raw_puts(fd, "]: WS_EXIT status=");
             ws_raw_dec(fd, status);
             ws_raw_puts(fd, "\n");
-            syscall(SYS_close, fd);
+            syscall(WS_SYS_close, fd);
         }
     }
     if (!real_exit) real_exit = (void (*)(int))dlsym(RTLD_NEXT, "exit");
@@ -218,11 +234,11 @@ void _exit(int status)
         int fd = ws_open_log_raw();
         if (fd >= 0) {
             ws_raw_puts(fd, "I/WineProbe[");
-            ws_raw_dec(fd, (long)syscall(SYS_getpid));
+            ws_raw_dec(fd, (long)syscall(WS_SYS_getpid));
             ws_raw_puts(fd, "]: WS_EXIT _exit status=");
             ws_raw_dec(fd, status);
             ws_raw_puts(fd, "\n");
-            syscall(SYS_close, fd);
+            syscall(WS_SYS_close, fd);
         }
     }
     if (!real_under_exit) real_under_exit = (void (*)(int))dlsym(RTLD_NEXT, "_exit");
