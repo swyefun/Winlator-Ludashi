@@ -121,25 +121,27 @@ static void ws_dump_maps(int fd)
     syscall(WS_SYS_close, m);
 }
 
-static void ws_crash_handler(int sig, siginfo_t *si, void *uctx)
+static void ws_log_fault(const char *tag, int sig, siginfo_t *si, ucontext_t *uc)
 {
-    ucontext_t *uc = (ucontext_t *)uctx;
     unsigned long pc = 0, sp = 0, lr = 0, fp = 0, far = 0, x0 = 0, x1 = 0, x2 = 0;
 #ifdef __aarch64__
-    pc = (unsigned long)uc->uc_mcontext.pc;
-    sp = (unsigned long)uc->uc_mcontext.sp;
-    far = (unsigned long)uc->uc_mcontext.fault_address;
-    lr = (unsigned long)uc->uc_mcontext.regs[30];
-    fp = (unsigned long)uc->uc_mcontext.regs[29];
-    x0 = (unsigned long)uc->uc_mcontext.regs[0];
-    x1 = (unsigned long)uc->uc_mcontext.regs[1];
-    x2 = (unsigned long)uc->uc_mcontext.regs[2];
+    if (uc) {
+        pc = (unsigned long)uc->uc_mcontext.pc;
+        sp = (unsigned long)uc->uc_mcontext.sp;
+        far = (unsigned long)uc->uc_mcontext.fault_address;
+        lr = (unsigned long)uc->uc_mcontext.regs[30];
+        fp = (unsigned long)uc->uc_mcontext.regs[29];
+        x0 = (unsigned long)uc->uc_mcontext.regs[0];
+        x1 = (unsigned long)uc->uc_mcontext.regs[1];
+        x2 = (unsigned long)uc->uc_mcontext.regs[2];
+    }
 #endif
     long pid = syscall(WS_SYS_getpid);
     int fd = ws_open_log_raw();
     if (fd >= 0) {
         ws_raw_puts(fd, "I/WineProbe["); ws_raw_dec(fd, pid);
-        ws_raw_puts(fd, "]: WS_CRASH sig="); ws_raw_dec(fd, sig);
+        ws_raw_puts(fd, "]: "); ws_raw_puts(fd, tag);
+        ws_raw_puts(fd, " sig="); ws_raw_dec(fd, sig);
         ws_raw_puts(fd, " code="); ws_raw_dec(fd, si ? si->si_code : -1);
         ws_raw_puts(fd, " addr="); ws_raw_hex(fd, (unsigned long)(si ? si->si_addr : 0));
         ws_raw_puts(fd, " pc="); ws_raw_hex(fd, pc);
@@ -155,8 +157,6 @@ static void ws_crash_handler(int sig, siginfo_t *si, void *uctx)
         ws_raw_puts(fd, "\nWS_MAPS_END\n");
         syscall(WS_SYS_close, fd);
     }
-    syscall(WS_SYS_exit_group, 128 + sig);
-    for (;;) {}
 }
 
 static char ws_altstack[131072];
@@ -170,9 +170,87 @@ static void ws_install_altstack(void)
     sigaltstack(&ss, NULL);
 }
 
+/* fd49-r21: wineserver's own main() installs its own SIGSEGV/SIGABRT/SIGTERM...
+ * handlers (via sigaction@LIBC / signal@LIBC), overwriting ours. Its SIGSEGV
+ * handler prints "wineserver crashed, please enable coredumps..." then abort(),
+ * and its SIGABRT handler just exit(1) -> completely silent for us.
+ * So interpose sigaction/signal: let wineserver's handler be installed, but
+ * wrap it so we log WS_CRASH + maps first and then chain to its handler. */
+typedef void (*ws_sighandler_t)(int);
+static int (*ws_real_sigaction)(int, const struct sigaction *, struct sigaction *);
+static ws_sighandler_t (*ws_real_signal)(int, ws_sighandler_t);
+static void (*ws_real_exit)(int);
+static void (*ws_real__exit)(int);
+static struct sigaction ws_orig_sa[65];
+static unsigned char ws_orig_sa_valid[65];
+static ws_sighandler_t ws_orig_simple[65];
+static unsigned char ws_orig_simple_valid[65];
+
+static int ws_is_fatal_sig(int sig)
+{
+    switch (sig) {
+        case SIGSEGV: case SIGBUS: case SIGABRT: case SIGILL:
+        case SIGFPE: case SIGTRAP: case SIGSYS:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static void ws_chain_sa(int sig, siginfo_t *si, void *uctx)
+{
+    ws_log_fault("WS_CRASH", sig, si, (ucontext_t *)uctx);
+    if (sig >= 0 && sig < 65 && ws_orig_sa_valid[sig]) {
+        struct sigaction *o = &ws_orig_sa[sig];
+        if ((o->sa_flags & SA_SIGINFO) && o->sa_sigaction) {
+            o->sa_sigaction(sig, si, uctx);
+        } else if (o->sa_handler && o->sa_handler != SIG_IGN && o->sa_handler != SIG_DFL) {
+            o->sa_handler(sig);
+        }
+    }
+    syscall(WS_SYS_exit_group, 128 + sig);
+    for (;;) {}
+}
+
+static void ws_chain_simple(int sig)
+{
+    ws_log_fault("WS_CRASH_SIMPLE", sig, NULL, NULL);
+    if (sig >= 0 && sig < 65 && ws_orig_simple_valid[sig] && ws_orig_simple[sig])
+        ws_orig_simple[sig](sig);
+    syscall(WS_SYS_exit_group, 128 + sig);
+    for (;;) {}
+}
+
+int sigaction(int sig, const struct sigaction *act, struct sigaction *oldact)
+{
+    if (!ws_real_sigaction)
+        ws_real_sigaction = (int (*)(int, const struct sigaction *, struct sigaction *))dlsym(RTLD_NEXT, "sigaction");
+    if (!ws_is_server || !act || sig < 0 || sig >= 65 || !ws_is_fatal_sig(sig))
+        return ws_real_sigaction(sig, act, oldact);
+    ws_orig_sa[sig] = *act;
+    ws_orig_sa_valid[sig] = 1;
+    struct sigaction mine = *act;
+    mine.sa_flags = (mine.sa_flags & ~(SA_RESETHAND | SA_RESTART)) | SA_SIGINFO | SA_ONSTACK;
+    mine.sa_sigaction = ws_chain_sa;
+    sigemptyset(&mine.sa_mask);
+    return ws_real_sigaction(sig, &mine, oldact);
+}
+
+ws_sighandler_t signal(int sig, ws_sighandler_t handler)
+{
+    if (!ws_real_signal)
+        ws_real_signal = (ws_sighandler_t (*)(int, ws_sighandler_t))dlsym(RTLD_NEXT, "signal");
+    if (!ws_is_server || sig < 0 || sig >= 65 || !ws_is_fatal_sig(sig) ||
+        handler == SIG_DFL || handler == SIG_IGN)
+        return ws_real_signal(sig, handler);
+    ws_orig_simple[sig] = handler;
+    ws_orig_simple_valid[sig] = 1;
+    return ws_real_signal(sig, ws_chain_simple);
+}
+
 static void ws_install_one(int sig, struct sigaction *sa)
 {
-    sigaction(sig, sa, NULL);
+    ws_real_sigaction(sig, sa, NULL);
 }
 
 static void ws_install_crash_handlers(void)
@@ -180,7 +258,7 @@ static void ws_install_crash_handlers(void)
     ws_install_altstack();
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
-    sa.sa_sigaction = ws_crash_handler;
+    sa.sa_sigaction = ws_chain_sa;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
     ws_install_one(SIGSEGV, &sa);
@@ -198,7 +276,7 @@ static void ws_install_crash_handlers(void)
     ws_install_one(SIGALRM, &sa);
     ws_install_one(SIGUSR1, &sa);
     ws_install_one(SIGUSR2, &sa);
-    wine_probe_log("ws diag: crash handlers installed pid=%d", (int)getpid());
+    wine_probe_log("ws diag: crash handlers installed pid=%d (r21 interpose)", (int)getpid());
 }
 
 static void ws_atfork_child(void)
@@ -210,7 +288,6 @@ static void ws_atfork_child(void)
 
 void exit(int status)
 {
-    static void (*real_exit)(int);
     if (ws_is_server) {
         int fd = ws_open_log_raw();
         if (fd >= 0) {
@@ -222,14 +299,13 @@ void exit(int status)
             syscall(WS_SYS_close, fd);
         }
     }
-    if (!real_exit) real_exit = (void (*)(int))dlsym(RTLD_NEXT, "exit");
-    real_exit(status);
+    if (!ws_real_exit) ws_real_exit = (void (*)(int))dlsym(RTLD_NEXT, "exit");
+    ws_real_exit(status);
     __builtin_unreachable();
 }
 
 void _exit(int status)
 {
-    static void (*real_under_exit)(int);
     if (ws_is_server) {
         int fd = ws_open_log_raw();
         if (fd >= 0) {
@@ -241,8 +317,8 @@ void _exit(int status)
             syscall(WS_SYS_close, fd);
         }
     }
-    if (!real_under_exit) real_under_exit = (void (*)(int))dlsym(RTLD_NEXT, "_exit");
-    real_under_exit(status);
+    if (!ws_real__exit) ws_real__exit = (void (*)(int))dlsym(RTLD_NEXT, "_exit");
+    ws_real__exit(status);
     __builtin_unreachable();
 }
 
@@ -252,6 +328,10 @@ static void api28_compat_ctor(void)
     /* fd49-r13: file-logging only. Never call __android_log_print here or from
        wconnec()/wine_probe_log(): liblog itself calls connect(/dev/socket/logdw),
        which re-enters our connect()@LIBC wrapper -> infinite recursion/deadlock. */
+    ws_real_sigaction = (int (*)(int, const struct sigaction *, struct sigaction *))dlsym(RTLD_NEXT, "sigaction");
+    ws_real_signal = (ws_sighandler_t (*)(int, ws_sighandler_t))dlsym(RTLD_NEXT, "signal");
+    ws_real_exit = (void (*)(int))dlsym(RTLD_NEXT, "exit");
+    ws_real__exit = (void (*)(int))dlsym(RTLD_NEXT, "_exit");
     const char *disp = getenv("DISPLAY");
     const char *tmp = getenv("TMPDIR");
     char comm[32];
