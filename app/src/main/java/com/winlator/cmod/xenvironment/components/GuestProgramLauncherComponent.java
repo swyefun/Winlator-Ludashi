@@ -368,8 +368,12 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
             String name = wx.getName();
             com.winlator.cmod.core.DiagLog.i("LudashiX11", "patchWineX11: found " + abs);
             if (name.equals("winex11.so")) {
-                patchBinaryAscii(wx, 0x3ddeL, "XOpenDisplay", "wOpenDisplay");
-                patchBinaryAscii(wx, 0x3e94L, "XInitThreads", "wInitThreads");
+                // fd49-r23: offsets differ between proton builds; locate the .dynstr
+                // entries dynamically, fall back to the legacy fixed offsets.
+                if (!patchBinaryAsciiAuto(wx, "XOpenDisplay", "wOpenDisplay"))
+                    patchBinaryAscii(wx, 0x3ddeL, "XOpenDisplay", "wOpenDisplay");
+                if (!patchBinaryAsciiAuto(wx, "XInitThreads", "wInitThreads"))
+                    patchBinaryAscii(wx, 0x3e94L, "XInitThreads", "wInitThreads");
             } else {
                 patchBinaryAscii(wx, 0x212671L, "xcb_parse_display", "wcb_parse_display");
                 patchBinaryAscii(wx, 0x212683L, "xcb_connect_to_display_with_auth_info", "wcb_connect_to_display_with_auth_info");
@@ -435,6 +439,41 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         }
     }
 
+    private boolean patchBinaryAsciiAuto(File f, String oldStr, String newStr) {
+        if (oldStr.length() != newStr.length()) return false;
+        try {
+            if (!f.exists() || !f.canWrite()) return false;
+            byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+            byte[] oldB = oldStr.getBytes("US-ASCII");
+            byte[] newB = newStr.getBytes("US-ASCII");
+            int replaced = 0;
+            int lastOff = -1;
+            for (int i = 0; i + oldB.length <= data.length; i++) {
+                boolean match = true;
+                for (int j = 0; j < oldB.length; j++) {
+                    if (data[i + j] != oldB[j]) { match = false; break; }
+                }
+                if (!match) continue;
+                if (i > 0 && data[i - 1] != 0) continue;
+                if (i + oldB.length < data.length && data[i + oldB.length] != 0) continue;
+                System.arraycopy(newB, 0, data, i, newB.length);
+                replaced++;
+                lastOff = i;
+                i += oldB.length - 1;
+            }
+            if (replaced > 0) {
+                java.nio.file.Files.write(f.toPath(), data);
+                com.winlator.cmod.core.DiagLog.i("LudashiX11", "patchBinaryAuto: " + oldStr + " -> " + newStr
+                        + " OK (" + replaced + " at 0x" + Long.toHexString(lastOff) + ", " + f.getName() + ")");
+                return true;
+            }
+            com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchBinaryAuto: " + oldStr + " not found in " + f.getAbsolutePath());
+        } catch (Throwable t) {
+            com.winlator.cmod.core.DiagLog.e("LudashiX11", "patchBinaryAuto failed for " + oldStr, t);
+        }
+        return false;
+    }
+
     private void patchLibxcbConnectSymbol(File rootDir) {
         // fd49-r7: libxcb is pulled in by winex11.so with BIND_NOW inside its own dlopen group,
         // so LD_PRELOAD cannot interpose its connect(). Rename the imported "connect" symbol in
@@ -471,10 +510,41 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         }
     }
 
+    private static final Object PROTON_REFRESH_LOCK = new Object();
+    private static final String PROTON_A27_STAMP = "a27-api27";
+
+    private void refreshBundledProtonIfNeeded(Context context, ImageFs imageFs) {
+        File protonDir = new File(imageFs.getRootDir(), "opt/proton-11.0-7-arm64ec");
+        File stamp = new File(protonDir, ".fd49-proton-build");
+        try {
+            String wanted = PROTON_A27_STAMP;
+            if (stamp.isFile()) {
+                String have = new String(java.nio.file.Files.readAllBytes(stamp.toPath()), "US-ASCII").trim();
+                if (wanted.equals(have)) return;
+            }
+            synchronized (PROTON_REFRESH_LOCK) {
+                if (stamp.isFile()) {
+                    String have = new String(java.nio.file.Files.readAllBytes(stamp.toPath()), "US-ASCII").trim();
+                    if (wanted.equals(have)) return;
+                }
+                com.winlator.cmod.core.DiagLog.i("GuestLauncher", "refreshBundledProton: extracting bundled proton (" + wanted + ")");
+                FileUtils.delete(protonDir);
+                protonDir.mkdirs();
+                boolean ok = TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, context,
+                        "proton-11.0-7-arm64ec.tar.zst", protonDir);
+                com.winlator.cmod.core.DiagLog.i("GuestLauncher", "refreshBundledProton: extract=" + ok + " bin=" + new File(protonDir, "bin/wine").exists());
+                if (ok) FileUtils.writeString(stamp, wanted + "\n");
+            }
+        } catch (Throwable t) {
+            com.winlator.cmod.core.DiagLog.e("GuestLauncher", "refreshBundledProton failed", t);
+        }
+    }
+
     private int execGuestProgram() {
         Context context = environment.getContext();
         ImageFs imageFs = environment.getImageFs();
         File rootDir = imageFs.getRootDir();
+        refreshBundledProtonIfNeeded(context, imageFs);
 
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(context);
         boolean enableBox64Logs = preferences.getBoolean("enable_box64_logs", false);

@@ -48,9 +48,9 @@ tasks.register("downloadProton") {
     File protonARM64EC = new File(assetDir, "proton-11.0-7-arm64ec.tar.zst")
     File staleProtonARM64EC = new File(assetDir, "proton-9.0-arm64ec.tar.zst")
     // The .wcp release is a Zstandard tar archive. Keep the bundled name aligned with wine_entries.
-    String protonURL = "https://github.com/Other-backup/winlator-imagefs-v2/releases/download/pnew2/proton-wine-11.0-7-arm64ec.wcp"
-    String protonSHA256 = "1ef0bb9efceb2278933b3fa2bfd374999b0d9a7c74045b67b9af8a9b5260f734"
-    long protonSize = 112607135L
+    String protonURL = "https://github.com/swyefun/wine-proton-builder/releases/download/proton-11.0-7-a27-auto-20261222/proton-11.0-7-a27-arm64ec.wcp"
+    String protonSHA256 = "27b2fe4d90b02ff722c0517897fd041e8ac7950932a7c2ee149ca825a858e47c"
+    long protonSize = 122147989L
 
     def fileSHA256 = { File file ->
         MessageDigest digest = MessageDigest.getInstance("SHA-256")
@@ -73,7 +73,7 @@ tasks.register("downloadProton") {
         if (!valid) {
             if (protonARM64EC.exists()) protonARM64EC.delete()
             println("Proton 11 ARM64EC was not present or failed validation, downloading...\n")
-            String protonApiURL = "https://api.github.com/repos/Other-backup/winlator-imagefs-v2/releases/assets/695820250"
+            String protonApiURL = protonURL
             File partial = new File(assetDir, protonARM64EC.name + ".part")
             Exception lastFailure = null
             for (int attempt = 1; attempt <= 4 && !valid; attempt++) {
@@ -223,8 +223,8 @@ android {
         // We’re preserving Winlator’s request to keep targetSdkVersion at 28
         targetSdkVersion 28
 
-        versionCode 89
-        versionName "5.0-fd49-r22"
+        versionCode 90
+        versionName "5.0-fd49-r23"
 
         // Signed provenance for the Actions updater; local builds have no CI identity.
         def ciBranch = System.getenv("GITHUB_REF_NAME") ?: ""
