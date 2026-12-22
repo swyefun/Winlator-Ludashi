@@ -324,15 +324,26 @@ void _exit(int status)
 }
 
 
-/* fd49-r22: wineserver create_msg_queue() failure-site probes.
- * r21 showed set_queue_fd handler (0x675f8) calling create_msg_queue(thread,NULL)
- * (0x659d0) -> NULL -> deref queue->fd at [x19,#0x48] -> SIGSEGV at 0x6765c,
- * and the client spams "get_server_queue_handle: Cannot get server thread queue".
- * We still don't know WHICH step of create_msg_queue returned NULL. So patch the
- * CBZ exit checks of the relevant steps so each failure branch jumps into a
- * near RWX cave containing a faulting LDR with a distinct address; our
- * SIGSEGV wrapper (ws_chain_sa) logs WS_CRASH with pc + far, revealing the site.
- * Diagnostic only: no functional change to wineserver logic. */
+/* fd49-r22/r24: wineserver create_msg_queue() failure-site probes.
+ * r23 (new proton 11.0-7-a27, unstripped wineserver) still dies in
+ * req_set_queue_fd (base+0xb4d5c) dereferencing queue->fd after
+ * create_msg_queue(thread,NULL) (base+0xb328c) returned NULL. Patch the CBZ
+ * failure checks of all known failure paths so each branch jumps into a near
+ * RWX cave containing a faulting LDR with a distinct address; our SIGSEGV
+ * wrapper (ws_chain_sa) logs WS_CRASH with pc + far, revealing the site.
+ * Diagnostic only: no functional change to wineserver logic.
+ *
+ * r24 site map (wineserver from proton 11.0-7-a27 / builder release
+ * proton-11.0-7-a27-auto-20261222, ELF load offsets):
+ *   0xb32a8 create_msg_queue: get_thread_desktop(thread) == NULL
+ *   0xb32b4 create_msg_queue: create_thread_input(desktop) == NULL
+ *   0xb32cc create_msg_queue: alloc_object(&msg_queue_ops) == NULL
+ *   0xb333c create_msg_queue: create_internal_sync(1,0) == NULL
+ *   0xb334c create_msg_queue: alloc_shared_object(0x60) == NULL
+ *   0xb3ab4 create_thread_input: alloc_object(&thread_input_ops) == NULL
+ *   0xb3b34 create_thread_input: alloc_shared_object(0x140) == NULL
+ *   0xa3e04 create_inproc_internal_sync: alloc_object(&inproc_sync_ops) == NULL
+ */
 #if defined(__aarch64__)
 struct ws_probe_site {
     unsigned long off;      /* VA offset from wineserver base (RX segment) */
@@ -340,15 +351,15 @@ struct ws_probe_site {
     unsigned int far;       /* fault address encoded in cave LDR */
 };
 static const struct ws_probe_site ws_sites[] = {
-    { 0x65a04, 0xb4000aa0u, 0x1110 }, /* create_thread_input() == NULL */
-    { 0x65a18, 0xb40008a0u, 0x1220 }, /* alloc_object(msg_queue) == NULL */
-    { 0x65a88, 0xb4000560u, 0x1330 }, /* create_internal_sync() == NULL */
-    { 0x65a98, 0xb40004e0u, 0x1440 }, /* alloc_shared_object(0x60) == NULL */
-    { 0x663a8, 0xb40009c0u, 0x1550 }, /* alloc_object(thread_input) == NULL */
-    { 0x663d4, 0xb4000800u, 0x1660 }, /* get_thread_desktop(thread) == NULL */
-    { 0x66428, 0xb4000560u, 0x1770 }, /* alloc_shared_object(0x140) == NULL */
+    { 0xb32a8, 0xb4000960u, 0x2010 }, /* create_msg_queue: get_thread_desktop NULL */
+    { 0xb32b4, 0xb4000900u, 0x2020 }, /* create_msg_queue: create_thread_input NULL */
+    { 0xb32cc, 0xb40007e0u, 0x2030 }, /* create_msg_queue: alloc_object(msg_queue) NULL */
+    { 0xb333c, 0xb4000500u, 0x2040 }, /* create_msg_queue: create_internal_sync NULL */
+    { 0xb334c, 0xb4000480u, 0x2050 }, /* create_msg_queue: alloc_shared_object(0x60) NULL */
+    { 0xb3ab4, 0xb40009c0u, 0x2060 }, /* create_thread_input: alloc_object NULL */
+    { 0xb3b34, 0xb4000560u, 0x2070 }, /* create_thread_input: alloc_shared_object(0x140) NULL */
+    { 0xa3e04, 0xb40006e0u, 0x2080 }, /* create_inproc_internal_sync: alloc_object NULL */
 };
-
 static int ws_range_free(unsigned long s, unsigned long e)
 {
     int fd = (int)syscall(WS_SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY, 0);
@@ -408,20 +419,35 @@ static int ws_patch_create_queue_probes(void)
     for (size_t i = 0; i < nsites; i++) {
         volatile unsigned int *ip = (volatile unsigned int *)(uintptr_t)(base + ws_sites[i].off);
         if (*ip != ws_sites[i].orig) {
-            wine_probe_log("WS_PATCH: mismatch site=%d base=%lx got=%x want=%x",
-                           (int)i, base, (unsigned)*ip, ws_sites[i].orig);
+            wine_probe_log("WS_PATCH: mismatch site=%zu base=%lx got=%x want=%x",
+                           i, base, (unsigned)*ip, ws_sites[i].orig);
             return 0;
         }
     }
-    /* find free RWX cave within +/-1MB of all sites (needs <=0x100000-0x2000 from 0x65a04) */
+    /* find free RWX cave within +/-1MB (CBZ imm19 range) of every site */
+    unsigned long min_off = ws_sites[0].off, max_off = ws_sites[0].off;
+    for (size_t i = 1; i < nsites; i++) {
+        if (ws_sites[i].off < min_off) min_off = ws_sites[i].off;
+        if (ws_sites[i].off > max_off) max_off = ws_sites[i].off;
+    }
+    unsigned long lo = (max_off > 0xffffcUL) ? (max_off - 0xffffcUL) : 0;
+    unsigned long hi = min_off + 0xffffcUL;
     unsigned long cave = 0;
-    for (unsigned long try_addr = base + 0x100000; try_addr < base + 0x105000; try_addr += 0x1000) {
+    lo = (lo + 0xfffUL) & ~0xfffUL;
+    for (unsigned long off = lo; off + 0x2000 <= hi; off += 0x1000) {
+        unsigned long try_addr = base + off;
+        int ok = 1;
+        for (size_t i = 0; i < nsites; i++) {
+            long d = (long)try_addr - (long)(base + ws_sites[i].off);
+            if (d >= 0x100000 || d < -0x100000) { ok = 0; break; }
+        }
+        if (!ok) continue;
         if (!ws_range_free(try_addr, try_addr + 0x2000)) continue;
         void *r = mmap((void *)(uintptr_t)try_addr, 0x2000, PROT_READ | PROT_WRITE | PROT_EXEC,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
         if (r == (void *)(uintptr_t)try_addr) { cave = try_addr; break; }
     }
-    if (!cave) { wine_probe_log("WS_PATCH: no free cave base=%lx", base); return 0; }
+    if (!cave) { wine_probe_log("WS_PATCH: no free cave base=%lx range=%lx-%lx", base, lo, hi); return 0; }
     unsigned char *cm = (unsigned char *)(uintptr_t)cave;
     /* emit cave: ldr x0,[xzr,#far] -> fault addr = far, pc in cave */
     for (size_t i = 0; i < nsites; i++) {
@@ -430,8 +456,8 @@ static int ws_patch_create_queue_probes(void)
         memcpy(cm + i * 0x40, &ldr, 4);
     }
     /* make the CBZ pages writable */
-    uintptr_t page_lo = (uintptr_t)(base + 0x65000) & ~(uintptr_t)0xfff;
-    uintptr_t page_hi = (uintptr_t)(base + 0x66000) & ~(uintptr_t)0xfff;
+    uintptr_t page_lo = (uintptr_t)(base + min_off) & ~(uintptr_t)0xfff;
+    uintptr_t page_hi = (uintptr_t)(base + max_off) & ~(uintptr_t)0xfff;
     if (mprotect((void *)page_lo, (page_hi - page_lo) + 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
         wine_probe_log("WS_PATCH: mprotect text failed errno=%d", errno);
         return 0;
@@ -440,13 +466,13 @@ static int ws_patch_create_queue_probes(void)
         volatile unsigned int *ip = (volatile unsigned int *)(uintptr_t)(base + ws_sites[i].off);
         long delta = (long)(cave + i * 0x40) - (long)(base + ws_sites[i].off);
         long imm19 = delta >> 2;
-        if (imm19 >= 0x40000 || imm19 < -0x40000) { wine_probe_log("WS_PATCH: range site=%d delta=%ld", (int)i, delta); continue; }
+        if (imm19 >= 0x40000 || imm19 < -0x40000) { wine_probe_log("WS_PATCH: range site=%zu delta=%ld", i, delta); continue; }
         unsigned int nw = 0xB4000000u | (((unsigned int)imm19 & 0x7ffffu) << 5) | 0u;
         *ip = nw;
         __builtin___clear_cache((char *)ip, (char *)ip + 4);
     }
     __builtin___clear_cache((char *)cm, (char *)cm + nsites * 0x40);
-    wine_probe_log("WS_PATCH ok base=%lx cave=%lx sites=%d", base, cave, (int)nsites);
+    wine_probe_log("WS_PATCH ok base=%lx cave=%lx sites=%zu", base, cave, nsites);
     return 1;
 }
 #endif

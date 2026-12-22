@@ -782,6 +782,12 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
             FileUtils.chmod(box64File, 0755);
         }
 
+        // fd49-r24: force the classic server-side sync path (no ntsync / fsync).
+        // r23 showed the first create_msg_queue() on this device returning NULL and
+        // crashing req_set_queue_fd; PROTON_NO_NTSYNC=1 bypasses both kernel and
+        // userspace ntsync in wineserver and clients while we pinpoint the failure.
+        execEnvVars.put("PROTON_NO_NTSYNC", "1");
+
         // fd49-r5: force Wine diagnostics on (container defaults may carry WINEDEBUG=-all,
         // which hid the winex11 / XOpenDisplay failure from fd49-r3's run).
         String previousWineDebug = execEnvVars.get("WINEDEBUG");
@@ -813,6 +819,7 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
                 + " LD_LIBRARY_PATH=" + execEnvVars.get("LD_LIBRARY_PATH")
                 + " WL_DIAG_FILE=" + execEnvVars.get("WL_DIAG_FILE")
                 + " WINLOADER=" + execEnvVars.get("WINLOADER")
+                + " PROTON_NO_NTSYNC=" + execEnvVars.get("PROTON_NO_NTSYNC")
                 + " WINE_FORCE_SSBS=" + execEnvVars.get("WINE_FORCE_SSBS")
                 + " LD_PRELOAD=" + execEnvVars.get("LD_PRELOAD"));
         try {
