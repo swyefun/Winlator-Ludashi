@@ -122,9 +122,41 @@ static void ws_dump_maps(int fd)
     syscall(WS_SYS_close, m);
 }
 
+/* Log only the /proc/self/maps lines covering fault pc/lr, raw syscalls only. */
+static void ws_dump_fault_maps(int fd, unsigned long pc, unsigned long lr)
+{
+    int m = (int)syscall(WS_SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY, 0);
+    if (m < 0) return;
+    char chunk[512], line[512];
+    int ll = 0;
+    for (;;) {
+        long n = syscall(WS_SYS_read, m, chunk, sizeof(chunk));
+        if (n <= 0) break;
+        for (long i = 0; i < n; i++) {
+            char c = chunk[i];
+            if (c == '\n') {
+                line[ll] = 0;
+                unsigned long a = 0, b = 0;
+                int k = 0;
+                while (k < ll && line[k] != '-') { char h = line[k++]; a = (a << 4) | (unsigned long)(h <= '9' ? h - '0' : (h | 32) - 'a' + 10); }
+                if (k < ll && line[k] == '-') k++;
+                while (k < ll && line[k] != ' ') { char h = line[k++]; b = (b << 4) | (unsigned long)(h <= '9' ? h - '0' : (h | 32) - 'a' + 10); }
+                if ((pc >= a && pc < b) || (lr >= a && lr < b)) {
+                    ws_raw_puts(fd, "FAULTMAP pc_in="); ws_raw_hex(fd, (pc >= a && pc < b) ? 1 : 0);
+                    ws_raw_puts(fd, " lr_in="); ws_raw_hex(fd, (lr >= a && lr < b) ? 1 : 0);
+                    ws_raw_puts(fd, " "); ws_raw_puts(fd, line); ws_raw_puts(fd, "\n");
+                }
+                ll = 0;
+            } else if (ll < (int)sizeof(line) - 1) line[ll++] = c;
+        }
+    }
+    syscall(WS_SYS_close, m);
+}
+
 static void ws_log_fault(const char *tag, int sig, siginfo_t *si, ucontext_t *uc)
 {
     unsigned long pc = 0, sp = 0, lr = 0, fp = 0, far = 0, x0 = 0, x1 = 0, x2 = 0;
+    unsigned long x3 = 0, x4 = 0, x5 = 0, x16 = 0, x17 = 0, x21 = 0, x26 = 0, x28 = 0;
 #ifdef __aarch64__
     if (uc) {
         pc = (unsigned long)uc->uc_mcontext.pc;
@@ -135,6 +167,14 @@ static void ws_log_fault(const char *tag, int sig, siginfo_t *si, ucontext_t *uc
         x0 = (unsigned long)uc->uc_mcontext.regs[0];
         x1 = (unsigned long)uc->uc_mcontext.regs[1];
         x2 = (unsigned long)uc->uc_mcontext.regs[2];
+        x3 = (unsigned long)uc->uc_mcontext.regs[3];
+        x4 = (unsigned long)uc->uc_mcontext.regs[4];
+        x5 = (unsigned long)uc->uc_mcontext.regs[5];
+        x16 = (unsigned long)uc->uc_mcontext.regs[16];
+        x17 = (unsigned long)uc->uc_mcontext.regs[17];
+        x21 = (unsigned long)uc->uc_mcontext.regs[21];
+        x26 = (unsigned long)uc->uc_mcontext.regs[26];
+        x28 = (unsigned long)uc->uc_mcontext.regs[28];
     }
 #endif
     long pid = syscall(WS_SYS_getpid);
@@ -152,10 +192,17 @@ static void ws_log_fault(const char *tag, int sig, siginfo_t *si, ucontext_t *uc
         ws_raw_puts(fd, " x0="); ws_raw_hex(fd, x0);
         ws_raw_puts(fd, " x1="); ws_raw_hex(fd, x1);
         ws_raw_puts(fd, " x2="); ws_raw_hex(fd, x2);
+        ws_raw_puts(fd, " x3="); ws_raw_hex(fd, x3);
+        ws_raw_puts(fd, " x4="); ws_raw_hex(fd, x4);
+        ws_raw_puts(fd, " x5="); ws_raw_hex(fd, x5);
+        ws_raw_puts(fd, " x16="); ws_raw_hex(fd, x16);
+        ws_raw_puts(fd, " x17="); ws_raw_hex(fd, x17);
+        ws_raw_puts(fd, " x21="); ws_raw_hex(fd, x21);
         ws_raw_puts(fd, " far="); ws_raw_hex(fd, far);
         ws_raw_puts(fd, "\nWS_MAPS_BEGIN\n");
         ws_dump_maps(fd);
         ws_raw_puts(fd, "\nWS_MAPS_END\n");
+        ws_dump_fault_maps(fd, pc, lr);
         syscall(WS_SYS_close, fd);
     }
 }
@@ -186,6 +233,14 @@ static struct sigaction ws_orig_sa[65];
 static unsigned char ws_orig_sa_valid[65];
 static ws_sighandler_t ws_orig_simple[65];
 static unsigned char ws_orig_simple_valid[65];
+/* fd49-r25: client-process crash logger. Wraps SIGSEGV etc. installed by
+ * Wine's ntdll (which uses sigaction@LIBC), logs registers + module maps
+ * line, then chains to Wine's handler and returns so Wine's syscall-fault
+ * recovery still runs. */
+static struct sigaction cli_orig_sa[65];
+static unsigned char cli_orig_sa_valid[65];
+static ws_sighandler_t cli_orig_simple[65];
+static unsigned char cli_orig_simple_valid[65];
 
 static int ws_is_fatal_sig(int sig)
 {
@@ -222,12 +277,42 @@ static void ws_chain_simple(int sig)
     for (;;) {}
 }
 
+static void cli_chain_sa(int sig, siginfo_t *si, void *uctx)
+{
+    ws_log_fault("CLI_CRASH", sig, si, (ucontext_t *)uctx);
+    if (sig >= 0 && sig < 65 && cli_orig_sa_valid[sig]) {
+        struct sigaction *o = &cli_orig_sa[sig];
+        if ((o->sa_flags & SA_SIGINFO) && o->sa_sigaction) {
+            o->sa_sigaction(sig, si, uctx);
+        } else if (o->sa_handler && o->sa_handler != SIG_IGN && o->sa_handler != SIG_DFL) {
+            o->sa_handler(sig);
+        }
+    }
+    /* return to kernel: Wine's handler has patched ucontext if it recovered */
+}
+
+static void cli_chain_simple(int sig)
+{
+    ws_log_fault("CLI_CRASH_SIMPLE", sig, NULL, NULL);
+    if (sig >= 0 && sig < 65 && cli_orig_simple_valid[sig] && cli_orig_simple[sig])
+        cli_orig_simple[sig](sig);
+}
+
 int sigaction(int sig, const struct sigaction *act, struct sigaction *oldact)
 {
     if (!ws_real_sigaction)
         ws_real_sigaction = (int (*)(int, const struct sigaction *, struct sigaction *))dlsym(RTLD_NEXT, "sigaction");
-    if (!ws_is_server || !act || sig < 0 || sig >= 65 || !ws_is_fatal_sig(sig))
+    if (!act || sig < 0 || sig >= 65 || !ws_is_fatal_sig(sig))
         return ws_real_sigaction(sig, act, oldact);
+    if (!ws_is_server) {
+        cli_orig_sa[sig] = *act;
+        cli_orig_sa_valid[sig] = 1;
+        struct sigaction mine = *act;
+        mine.sa_flags = (mine.sa_flags & ~(SA_RESETHAND | SA_RESTART)) | SA_SIGINFO;
+        mine.sa_sigaction = cli_chain_sa;
+        sigemptyset(&mine.sa_mask);
+        return ws_real_sigaction(sig, &mine, oldact);
+    }
     ws_orig_sa[sig] = *act;
     ws_orig_sa_valid[sig] = 1;
     struct sigaction mine = *act;
@@ -241,9 +326,14 @@ ws_sighandler_t signal(int sig, ws_sighandler_t handler)
 {
     if (!ws_real_signal)
         ws_real_signal = (ws_sighandler_t (*)(int, ws_sighandler_t))dlsym(RTLD_NEXT, "signal");
-    if (!ws_is_server || sig < 0 || sig >= 65 || !ws_is_fatal_sig(sig) ||
+    if (sig < 0 || sig >= 65 || !ws_is_fatal_sig(sig) ||
         handler == SIG_DFL || handler == SIG_IGN)
         return ws_real_signal(sig, handler);
+    if (!ws_is_server) {
+        cli_orig_simple[sig] = handler;
+        cli_orig_simple_valid[sig] = 1;
+        return ws_real_signal(sig, cli_chain_simple);
+    }
     ws_orig_simple[sig] = handler;
     ws_orig_simple_valid[sig] = 1;
     return ws_real_signal(sig, ws_chain_simple);
@@ -449,11 +539,26 @@ static int ws_patch_create_queue_probes(void)
     }
     if (!cave) { wine_probe_log("WS_PATCH: no free cave base=%lx range=%lx-%lx", base, lo, hi); return 0; }
     unsigned char *cm = (unsigned char *)(uintptr_t)cave;
-    /* emit cave: ldr x0,[xzr,#far] -> fault addr = far, pc in cave */
+    /* emit cave: movz x15,#0 ; ldr x0,[x15,#far] -> fault addr = far, pc in cave.
+     * (r24 used Rn=31 which is SP, not XZR - the load succeeded.) site0 also
+     * dumps thread/process desktop+winstation fields via x0..x3 first. */
     for (size_t i = 0; i < nsites; i++) {
-        unsigned int imm12 = (ws_sites[i].far >> 3) & 0xfff;
-        unsigned int ldr = 0xF9400000u | (imm12 << 10) | (31u << 5) | 0u;
-        memcpy(cm + i * 0x40, &ldr, 4);
+        unsigned int code[6];
+        int n = 0;
+        if (i == 0) {
+            /* x21 = thread; thread->desktop @0x240, thread->process @0x88,
+             * process->desktop @0x16c, process->winstation @0x168 */
+            code[n++] = 0xB9400000u | ((0x240u / 4u) << 10) | (21u << 5) | 0u;  /* ldr w0,[x21,#0x240] */
+            code[n++] = 0xF9400000u | ((0x88u / 8u) << 10) | (21u << 5) | 1u;   /* ldr x1,[x21,#0x88] */
+            code[n++] = 0xB9400000u | ((0x16cu / 4u) << 10) | (1u << 5) | 2u;   /* ldr w2,[x1,#0x16c] */
+            code[n++] = 0xB9400000u | ((0x168u / 4u) << 10) | (1u << 5) | 3u;   /* ldr w3,[x1,#0x168] */
+            code[n++] = 0xD2800000u | (0u << 5) | 4u;                            /* movz x4,#0 */
+            code[n++] = 0xF9400000u | (((ws_sites[i].far >> 3) & 0xfff) << 10) | (4u << 5) | 5u; /* ldr x5,[x4,#far] */
+        } else {
+            code[n++] = 0xD2800000u | (0u << 5) | 15u;                           /* movz x15,#0 */
+            code[n++] = 0xF9400000u | (((ws_sites[i].far >> 3) & 0xfff) << 10) | (15u << 5) | 0u; /* ldr x0,[x15,#far] */
+        }
+        memcpy(cm + i * 0x40, code, (size_t)n * 4);
     }
     /* make the CBZ pages writable */
     uintptr_t page_lo = (uintptr_t)(base + min_off) & ~(uintptr_t)0xfff;
