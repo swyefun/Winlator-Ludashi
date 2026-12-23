@@ -821,6 +821,8 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
                 + " WINLOADER=" + execEnvVars.get("WINLOADER")
                 + " PROTON_NO_NTSYNC=" + execEnvVars.get("PROTON_NO_NTSYNC")
                 + " WINE_FORCE_SSBS=" + execEnvVars.get("WINE_FORCE_SSBS")
+                + " VK_ICD_FILENAMES=" + execEnvVars.get("VK_ICD_FILENAMES")
+                + " VK_DRIVER_FILES=" + execEnvVars.get("VK_DRIVER_FILES")
                 + " LD_PRELOAD=" + execEnvVars.get("LD_PRELOAD"));
         try {
             File xdir = new File(rootDir, "usr/tmp/.X11-unix");

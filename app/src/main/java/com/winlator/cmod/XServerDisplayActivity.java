@@ -3312,7 +3312,17 @@ public class XServerDisplayActivity extends AppCompatActivity {
             envVars.put("MESA_VK_WSI_DEBUG", "sw");
         }
 
-        envVars.put("VK_ICD_FILENAMES", imageFs.getShareDir() + "/vulkan/icd.d/wrapper_icd.aarch64.json");
+        if ("freedreno".equals(getSelectedOpenGLDriver())) {
+            // fd49-r28: Wine's winex11.drv probes Vulkan during xrandr init even on the
+            // Freedreno OpenGL path. Keep the Khronos loader from loading the Mesa wrapper
+            // ICD (libvulkan_wrapper.so), which jumps through a NULL underlying-Vulkan
+            // function table on Android 8.1 / Adreno 505; vkCreateInstance then fails
+            // cleanly and Wine continues with Freedreno OpenGL.
+            envVars.put("VK_ICD_FILENAMES", "/nonexistent/winlator-fd49-no-vulkan.json");
+            envVars.put("VK_DRIVER_FILES", "/nonexistent/winlator-fd49-no-vulkan.json");
+        } else {
+            envVars.put("VK_ICD_FILENAMES", imageFs.getShareDir() + "/vulkan/icd.d/wrapper_icd.aarch64.json");
+        }
 
         // Refresh existing containers that may have received the CI-repacked
         // Gamescope wrapper instead of the repository's common wrapper asset.
