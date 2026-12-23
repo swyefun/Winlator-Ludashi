@@ -1,0 +1,371 @@
+import java.net.URL
+import java.security.MessageDigest
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+    dependencies {
+        // Adjust Gradle plugin versions if needed
+        classpath 'com.android.tools.build:gradle:8.8.0'
+    }
+
+}
+
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+tasks.register("downloadImageFS") {
+    def assetDir = new File(project.rootDir, ["app","src","main","assets"].join(File.separator))
+    File imageFS = new File(assetDir, "imagefs.tar.zst")
+    int parts = 2
+
+    doLast {
+        if (!imageFS.exists()) {
+            println("ImageFS was not present, downloading...\n")
+            FileOutputStream outputStream = new FileOutputStream(imageFS)
+            for (int i = 0; i < parts; i++) {
+                File partFile = new File(assetDir, String.format("imagefs.tar.zst.%02d", i))
+                String partURL = String.format("https://raw.githubusercontent.com/Other-backup/winlator-imagefs-v2/main/imagefs.tar.zst.%02d", i)
+                new URL(partURL).withInputStream { p ->
+                    partFile.withOutputStream { it << p }
+                    outputStream << partFile.bytes
+                }
+                partFile.delete()
+            }
+            outputStream.close()
+        }
+    }
+}
+
+tasks.register("downloadProton") {
+    def assetDir = new File(project.rootDir, ["app","src","main","assets"].join(File.separator))
+    File protonARM64EC = new File(assetDir, "proton-11.0-7-arm64ec.tar.zst")
+    File staleProtonARM64EC = new File(assetDir, "proton-9.0-arm64ec.tar.zst")
+    // The .wcp release is a Zstandard tar archive. Keep the bundled name aligned with wine_entries.
+    String protonURL = "https://github.com/swyefun/wine-proton-builder/releases/download/proton-11.0-7-a27-auto-20261222/proton-11.0-7-a27-arm64ec.wcp"
+    String protonSHA256 = "27b2fe4d90b02ff722c0517897fd041e8ac7950932a7c2ee149ca825a858e47c"
+    long protonSize = 122147989L
+
+    def fileSHA256 = { File file ->
+        MessageDigest digest = MessageDigest.getInstance("SHA-256")
+        file.withInputStream { input ->
+            byte[] buffer = new byte[64 * 1024]
+            int read
+            while ((read = input.read(buffer)) != -1) digest.update(buffer, 0, read)
+        }
+        digest.digest().collect { String.format("%02x", ((int) it) & 0xff) }.join()
+    }
+
+    doLast {
+        if (staleProtonARM64EC.exists()) staleProtonARM64EC.delete()
+        File staleProton10 = new File(assetDir, "proton-10.0-5-arm64ec.tar.zst")
+        if (staleProton10.exists()) staleProton10.delete()
+
+        boolean valid = protonARM64EC.isFile()
+                && protonARM64EC.length() == protonSize
+                && fileSHA256(protonARM64EC).equalsIgnoreCase(protonSHA256)
+        if (!valid) {
+            if (protonARM64EC.exists()) protonARM64EC.delete()
+            println("Proton 11 ARM64EC was not present or failed validation, downloading...\n")
+            String protonApiURL = protonURL
+            File partial = new File(assetDir, protonARM64EC.name + ".part")
+            Exception lastFailure = null
+            for (int attempt = 1; attempt <= 4 && !valid; attempt++) {
+                for (String candidate : [protonApiURL, protonURL]) {
+                    try {
+                        partial.delete()
+                        def connection = new URL(candidate).openConnection()
+                        connection.setConnectTimeout(30000)
+                        connection.setReadTimeout(120000)
+                        connection.setRequestProperty("Accept", "application/octet-stream")
+                        connection.setRequestProperty("User-Agent", "Winlator-Ludashi-build")
+                        if (candidate == protonApiURL && System.getenv("GITHUB_TOKEN")) {
+                            connection.setRequestProperty("Authorization", "Bearer " + System.getenv("GITHUB_TOKEN"))
+                        }
+                        connection.getInputStream().withCloseable { input ->
+                            partial.withOutputStream { output -> output << input }
+                        }
+                        if (!partial.isFile() || partial.length() != protonSize || !fileSHA256(partial).equalsIgnoreCase(protonSHA256)) {
+                            throw new GradleException("Proton 11 ARM64EC size/SHA-256 verification failed")
+                        }
+                        java.nio.file.Files.move(partial.toPath(), protonARM64EC.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        valid = true
+                        break
+                    } catch (Exception error) {
+                        lastFailure = error
+                        println("Proton 11 download attempt ${attempt} failed; trying another endpoint.")
+                    } finally {
+                        partial.delete()
+                    }
+                }
+                if (!valid && attempt < 4) Thread.sleep(4000L * attempt)
+            }
+            if (!valid) throw new GradleException("Could not download the verified Proton 11 ARM64EC archive after retries", lastFailure)
+        }
+    }
+}
+
+tasks.register("prepareKotlinBuildScriptModel"){}
+tasks.register("downloadComponentTools") {
+    def nativeTools = layout.buildDirectory.dir("generated/component-tools/arm64-v8a")
+    def manifestFile = rootProject.file("app/src/main/scripts/component-tools.json")
+    outputs.dir(nativeTools)
+    inputs.file(manifestFile)
+    doLast {
+        def manifest = new groovy.json.JsonSlurper().parse(manifestFile)
+        File directory = nativeTools.get().asFile
+        directory.mkdirs()
+        manifest.each { name, expected ->
+            File target = new File(directory, name)
+            def hash = { File f ->
+                def digest = MessageDigest.getInstance("SHA-256")
+                f.withInputStream { input ->
+                    byte[] buffer = new byte[65536]
+                    int count
+                    while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count)
+                }
+                digest.digest().encodeHex().toString()
+            }
+            if (!target.isFile() || hash(target) != expected) {
+                File part = new File(directory, name + ".part")
+                try {
+                    new URL("https://raw.githubusercontent.com/Other-backup/winlator-imagefs-v2/ludashi-components/component-tools/arm64-v8a/" + name).withInputStream { input ->
+                        part.withOutputStream { output -> output << input }
+                    }
+                    if (hash(part) != expected) throw new GradleException("Component tool checksum mismatch: " + name)
+                    java.nio.file.Files.move(part.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                } finally { part.delete() }
+            }
+        }
+    }
+}
+// Pin the bundled driver to a verified Freedreno release, independent of the
+// downloadable Components catalog. Never silently substitute another build.
+def bundledFreedrenoAssets = layout.buildDirectory.dir("generated/freedreno-assets")
+tasks.register("downloadBundledFreedreno") {
+    def targetFile = bundledFreedrenoAssets.map { it.file("graphics_driver/opengl_freedreno.zip") }
+    String sha256 = "705e210483ab4fca93f2c92ad4232dd5ed1092061eb6206c6319859f969b5fc3"
+    String releaseURL = "https://github.com/swyefun/Freedreno/releases/download/freedreno-dri3-kgsl49-1-1/Freedreno-DRI3-kgsl49.zip"
+    inputs.property("releaseURL", releaseURL)
+    inputs.property("sha256", sha256)
+    outputs.file(targetFile)
+    def valid = { File file ->
+        file.isFile() && file.length() == 5426000L &&
+                MessageDigest.getInstance("SHA-256").digest(file.bytes).encodeHex().toString() == sha256
+    }
+    outputs.upToDateWhen { valid(targetFile.get().asFile) }
+    doLast {
+        File target = targetFile.get().asFile
+        if (valid(target)) return
+        target.parentFile.mkdirs()
+        File partial = new File(target.parentFile, target.name + ".part")
+        try {
+            def connection = new URL(releaseURL).openConnection()
+            connection.setConnectTimeout(30000)
+            connection.setReadTimeout(120000)
+            connection.setRequestProperty("User-Agent", "Winlator-Ludashi-build")
+            connection.getInputStream().withCloseable { input ->
+                partial.withOutputStream { output -> output << input }
+            }
+            if (!valid(partial)) throw new GradleException("Bundled Freedreno SHA-256 verification failed")
+            java.nio.file.Files.move(partial.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally { partial.delete() }
+    }
+}
+preBuild.dependsOn(downloadBundledFreedreno)
+downloadProton.dependsOn(downloadImageFS)
+preBuild.dependsOn(downloadProton)
+preBuild.dependsOn(downloadComponentTools)
+
+// Package the NDK C++ runtime separately for the standalone PulseAudio daemon.
+// Do not change the JNI library selected by the app or the ImageFS ALSA runtime.
+def pulseAudioAssets = layout.buildDirectory.dir("generated/pulseaudio-assets")
+def pulseAudioCpp = providers.provider {
+    File prebuilt = new File(android.ndkDirectory, "toolchains/llvm/prebuilt")
+    def candidates = prebuilt.listFiles()?.collect {
+        new File(it, "sysroot/usr/lib/aarch64-linux-android/libc++_shared.so")
+    }?.findAll { it.isFile() } ?: []
+    if (candidates.size() != 1)
+        throw new GradleException("Cannot locate ARM64 libc++_shared.so in the configured NDK")
+    candidates[0]
+}
+tasks.register("preparePulseAudioCpp", Copy) {
+    from(pulseAudioCpp)
+    into(pulseAudioAssets.map { it.dir("pulseaudio-runtime") })
+}
+preBuild.dependsOn(tasks.named("preparePulseAudioCpp"))
+
+android {
+    sourceSets.main.assets.srcDir(pulseAudioAssets)
+    sourceSets.main.jniLibs.srcDir(layout.buildDirectory.dir("generated/component-tools"))
+    sourceSets.main.assets.srcDir(bundledFreedrenoAssets)
+    namespace 'com.winlator.cmod'
+    // Keep compileSdk from your current config. If you want to match Termux-X11, you could set to 34.
+    compileSdk 35
+    buildToolsVersion "35.0.0"
+
+    lint {
+        disable 'ExpiredTargetSdkVersion'
+    }
+
+    defaultConfig {
+        applicationId "com.winlator.cmod"
+        // Allow Android 8.1 (API 27) devices such as vivo Y93 / msm8937 /
+        // Adreno 505 to run the Freedreno KGSL 4.9 path.
+        minSdkVersion 27
+        // We’re preserving Winlator’s request to keep targetSdkVersion at 28
+        targetSdkVersion 28
+
+        versionCode 93
+        versionName "5.0-fd49-r26"
+
+        // Signed provenance for the Actions updater; local builds have no CI identity.
+        def ciBranch = System.getenv("GITHUB_REF_NAME") ?: ""
+        def ciSha = System.getenv("GITHUB_SHA") ?: ""
+        def ciRun = System.getenv("GITHUB_RUN_NUMBER") ?: ""
+        def ciAttempt = System.getenv("GITHUB_RUN_ATTEMPT") ?: ""
+        def officialCi = System.getenv("GITHUB_REPOSITORY") == "StevenMXZ/Winlator-Ludashi" &&
+                (ciBranch in ["5.0", "feature/actions-updater"]) &&
+                (ciSha ==~ /[0-9a-f]{40}/) && (ciRun ==~ /[1-9][0-9]*/) && (ciAttempt ==~ /[1-9][0-9]*/)
+        manifestPlaceholders["ludashiActionsBuild"] = officialCi ? "v1:${ciBranch}:${ciSha}:${ciRun}:${ciAttempt}" : "local"
+
+        // External native build from Winlator
+        externalNativeBuild {
+            cmake {
+                cppFlags ''
+            }
+        }
+
+        // You originally only did arm64-v8a. If you want multi-ABI splits, see below.
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    // Java versions: Winlator uses Java 17, Termux-X11 used 1.9
+    // Using 17 is typically fine (covers 1.9 features).
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+        freeCompilerArgs += ['-opt-in=androidx.compose.material3.ExperimentalMaterial3Api']
+    }
+
+    signingConfigs {
+        upstream {
+            storeFile file(System.getenv("LUDASHI_KEYSTORE_PATH") ?: "missing-upstream-signing.p12")
+            storeType "PKCS12"
+            storePassword System.getenv("LUDASHI_STORE_PASSWORD") ?: ""
+            keyAlias "upstream"
+            keyPassword System.getenv("LUDASHI_STORE_PASSWORD") ?: ""
+        }
+    }
+
+    // Keep Winlator’s buildTypes
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.upstream
+            crunchPngs false
+        }
+    }
+
+    ndkVersion '29.0.14206865'
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+        }
+    }
+
+    // If you want to be sure modern JNI packaging is used:
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = true
+            pickFirsts += ['**/libc++_shared.so']
+        }
+        resources {
+            pickFirsts += ["assets/dexopt/baseline.prof", "assets/dexopt/baseline.profm"]
+        }
+    }
+
+    testOptions { unitTests.includeAndroidResources = true }
+
+    buildFeatures {
+        prefab = true
+        compose = true
+    }
+}
+
+dependencies {
+    implementation 'com.jakewharton.timber:timber:5.0.1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+    testImplementation 'org.conscrypt:conscrypt-openjdk-uber:2.5.2'
+    // Host JNI library for tests that install the real compressed audio asset.
+    testRuntimeOnly 'com.github.luben:zstd-jni:1.5.2-3@jar'
+    implementation platform('androidx.compose:compose-bom:2025.08.00')
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    debugImplementation 'androidx.compose.ui:ui-tooling'
+
+    // Winlator’s dependencies
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.preference:preference:1.2.1'
+    implementation 'com.google.android.material:material:1.4.0'
+    implementation 'com.github.luben:zstd-jni:1.5.2-3@aar'
+    implementation 'org.tukaani:xz:1.7'
+    implementation 'org.jsoup:jsoup:1.18.3'
+    implementation 'org.apache.commons:commons-compress:1.20'
+    implementation 'androidx.activity:activity-ktx:1.4.0'
+    implementation 'androidx.fragment:fragment-ktx:1.4.0'
+    implementation files('libs/MidiSynth/MidiSynth.jar')
+    implementation 'androidx.recyclerview:recyclerview:1.2.0'
+    implementation 'com.squareup.retrofit2:retrofit:2.9.0'
+    implementation 'com.squareup.retrofit2:converter-gson:2.9.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.9.3'
+    implementation 'com.google.code.gson:gson:2.8.8'
+    implementation 'com.google.zxing:core:3.5.3'
+    implementation 'org.conscrypt:conscrypt-android:2.5.2'
+    implementation 'org.bouncycastle:bcprov-jdk15on:1.68'
+    implementation 'org.openjsse:openjsse:1.1.7'
+    implementation 'androidx.core:core:1.0.1'
+    implementation 'com.github.bumptech.glide:glide:4.11.0'
+    implementation 'com.kohlschutter.junixsocket:junixsocket-common:2.6.0'
+    implementation 'com.kohlschutter.junixsocket:junixsocket-native-common:2.6.0'
+    annotationProcessor 'com.github.bumptech.glide:compiler:4.11.0'
+}
+
+
+// Robolectric runs on the host JVM; its TLS provider needs host, rather than Android, JNI.
+configurations.configureEach {
+    if (name.endsWith('UnitTestRuntimeClasspath')) {
+        exclude group: 'org.conscrypt', module: 'conscrypt-android'
+    }
+}
+
+// Robolectric fetches its Android SDK image at test runtime outside Gradle's Maven resolver.
+// Use the Maven Central canonical host instead of the default repo1.maven.org endpoint.
+tasks.withType(Test).configureEach {
+    systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+    testLogging {
+        events 'failed'
+        exceptionFormat 'full'
+    }
+}
