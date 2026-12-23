@@ -586,6 +586,10 @@ public class XServerDisplayActivity extends AppCompatActivity {
             isMouseDisabled = shortcut.getExtra("disableMouse").equals("1");
         }
 
+        // fd49-r29: Vulkan support is stripped from this build. Always run the
+        // Freedreno OpenGL + WineD3D path regardless of legacy container settings.
+        this.graphicsDriver = "freedreno";
+        this.dxwrapper = "wined3d";
         this.graphicsDriverConfig = GraphicsDriverConfigDialog.parseGraphicsDriverConfig(graphicsDriverConfig);
         this.dxwrapperConfig = DXVKConfigDialog.parseConfig(dxwrapperConfig);
 
@@ -3254,7 +3258,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
     private String openGlLibraryPath;
 
     private String getSelectedOpenGLDriver() {
-        return "freedreno".equalsIgnoreCase(graphicsDriver) ? "freedreno" : "zink";
+        // fd49-r29: Vulkan/Zink removed; Freedreno OpenGL is the only backend.
+        return "freedreno";
     }
 
     private void extractOpenGLDriver(File rootDir) {
@@ -3271,157 +3276,61 @@ public class XServerDisplayActivity extends AppCompatActivity {
     }
 
     private void applyOpenGLDriverEnvVars() {
-        boolean freedreno = "freedreno".equals(getSelectedOpenGLDriver());
-
+        // fd49-r29: Vulkan/Zink/Turnip support removed. Always use Freedreno KGSL GL.
         envVars.remove("GALLIUM_DRIVER");
         if (openGlLibraryPath != null) envVars.put("LD_LIBRARY_PATH", openGlLibraryPath);
-        envVars.put("MESA_LOADER_DRIVER_OVERRIDE", freedreno ? "kgsl" : "zink");
-
-        if (freedreno) {
-            envVars.remove("ZINK_DESCRIPTORS");
-            envVars.remove("ZINK_DEBUG");
-            envVars.remove("ZINK_INLINE_UNIFORMS");
-            if (!envVars.has("FD_MESA_DEBUG")) envVars.put("FD_MESA_DEBUG", "hiprio,sysmem");
-            if (!envVars.has("vblank_mode")) envVars.put("vblank_mode", "0");
-        } else {
-            if (!envVars.has("ZINK_DESCRIPTORS")) envVars.put("ZINK_DESCRIPTORS", "lazy");
-            if (!envVars.has("ZINK_DEBUG")) envVars.put("ZINK_DEBUG", "compact");
+        envVars.put("MESA_LOADER_DRIVER_OVERRIDE", "kgsl");
+        for (String key : new String[] {
+                "ZINK_DESCRIPTORS", "ZINK_DEBUG", "ZINK_INLINE_UNIFORMS", "TU_DEBUG",
+                "VKD3D_SHADER_MODEL", "MESA_VK_WSI_PRESENT_MODE", "MESA_VK_WSI_DEBUG",
+                "VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_LAYER_PATH", "VK_INSTANCE_LAYERS",
+                "WRAPPER_MAX_IMAGE_COUNT", "WRAPPER_VK_VERSION", "WRAPPER_EXTENSION_BLACKLIST",
+                "WRAPPER_RESOURCE_TYPE", "WRAPPER_DISABLE_PRESENT_WAIT", "WRAPPER_EMULATE_BCN",
+                "WRAPPER_USE_BCN_CACHE", "WRAPPER_DEVICE_NAME", "WRAPPER_DEVICE_ID",
+                "WRAPPER_VENDOR_ID", "WRAPPER_VMEM_MAX_SIZE", "ENABLE_BCN_COMPUTE",
+                "BCN_COMPUTE_AUTO", "ENABLE_VKBASALT", "VKBASALT_CONFIG",
+                "WRAPPER_NO_PATCH_OPCONSTCOMP", "WRAPPER_LAYER_PATH", "WRAPPER_CACHE_PATH"
+        }) {
+            envVars.remove(key);
         }
+        if (!envVars.has("FD_MESA_DEBUG")) envVars.put("FD_MESA_DEBUG", "hiprio,sysmem");
+        if (!envVars.has("vblank_mode")) envVars.put("vblank_mode", "0");
+    }
+
+    private void stripVulkanSupport(File rootDir) {
+        // fd49-r29: remove the Vulkan loader, Mesa wrapper/layers and ICD manifests
+        // from ImageFS so neither Wine's XRandR probe nor any legacy dialog can load
+        // a Vulkan ICD. Freedreno OpenGL does not use Vulkan at all.
+        File[] libs = new File(rootDir, "usr/lib").listFiles();
+        if (libs != null) {
+            for (File file : libs) {
+                String name = file.getName();
+                if (name.startsWith("libvulkan") || name.startsWith("libVkLayer")
+                        || name.equals("libadrenotools.so")
+                        || name.equals("libvkbasalt.so")
+                        || name.equals("libbcn_layer.so")
+                        || name.equals("displayx_layer.so")
+                        || name.equals("libfile_redirect_hook.so")
+                        || name.equals("libgsl_alloc_hook.so")
+                        || name.equals("libhook_impl.so")
+                        || name.equals("libmain_hook.so")) {
+                    FileUtils.delete(file);
+                }
+            }
+        }
+        FileUtils.delete(new File(rootDir, "usr/share/vulkan"));
+        FileUtils.delete(new File(rootDir, "usr/etc/vulkan"));
+        FileUtils.delete(new File(getFilesDir(), "opengl-bundled-v1/zink"));
     }
 
     private void extractGraphicsDriverFiles() {
-        String adrenoToolsDriverId = graphicsDriverConfig.get("version");
-
-        Log.d("GraphicsDriverExtraction", "Adrenotools DriverID: " + adrenoToolsDriverId);
-
         File rootDir = imageFs.getRootDir();
-
-        if (dxwrapper.contains("dxvk")) {
-            DXVKConfigDialog.setEnvVars(this, dxwrapperConfig, envVars);
-            String version = dxwrapperConfig.get("version");
-            if (version.equals("1.11.1-sarek")) {
-                Log.d("GraphicsDriverExtraction", "Disabling Wrapper PATCH_OPCONSTCOMP SPIR-V pass");
-                envVars.put("WRAPPER_NO_PATCH_OPCONSTCOMP", "1");
-            }
-        } else {
-            WineD3DConfigDialog.setEnvVars(this, dxwrapperConfig, envVars);
-        }
-
-        boolean useDRI3 = preferences.getBoolean("use_dri3", true);
-        if (!useDRI3) {
-            envVars.put("MESA_VK_WSI_DEBUG", "sw");
-        }
-
-        if ("freedreno".equals(getSelectedOpenGLDriver())) {
-            // fd49-r28: Wine's winex11.drv probes Vulkan during xrandr init even on the
-            // Freedreno OpenGL path. Keep the Khronos loader from loading the Mesa wrapper
-            // ICD (libvulkan_wrapper.so), which jumps through a NULL underlying-Vulkan
-            // function table on Android 8.1 / Adreno 505; vkCreateInstance then fails
-            // cleanly and Wine continues with Freedreno OpenGL.
-            envVars.put("VK_ICD_FILENAMES", "/nonexistent/winlator-fd49-no-vulkan.json");
-            envVars.put("VK_DRIVER_FILES", "/nonexistent/winlator-fd49-no-vulkan.json");
-        } else {
-            envVars.put("VK_ICD_FILENAMES", imageFs.getShareDir() + "/vulkan/icd.d/wrapper_icd.aarch64.json");
-        }
-
-        // Refresh existing containers that may have received the CI-repacked
-        // Gamescope wrapper instead of the repository's common wrapper asset.
-        File graphicsRuntimeMarker = new File(rootDir,
-                "usr/lib/.winlator-graphics-runtime-c7474f7e-25b50a11-v6-displayx-09585d59");
-        if (firstTimeBoot || !graphicsRuntimeMarker.isFile()) {
-            Log.d("XServerDisplayActivity", "Installing paired Pipetto wrapper and common graphics runtime");
-            TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/wrapper" + ".tzst",
-                    rootDir);
-            TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "layers" + ".tzst", rootDir);
-            TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/extra_libs" + ".tzst",
-                    rootDir);
-            FileUtils.writeString(graphicsRuntimeMarker,
-                    "wrapper=c7474f7e;extra_libs=25b50a11;layers=9d57736d;opengl=split-v1;displayx=09585d59a463d2cea86837a95551fd02ee3c6e3ed3c64d9f7cae1d7bee57c75a");
-        }
-
+        stripVulkanSupport(rootDir);
+        Log.d("GraphicsDriverExtraction", "Vulkan support stripped; using Freedreno OpenGL + WineD3D");
+        WineD3DConfigDialog.setEnvVars(this, dxwrapperConfig, envVars);
         extractOpenGLDriver(rootDir);
-
-        AdrenotoolsManager drivers = new AdrenotoolsManager(this);
-        String actualVersion = "";
-        if (!drivers.ensureDriverLibrary(adrenoToolsDriverId).isEmpty()) {
-            actualVersion = GPUInformation.getVulkanVersion(adrenoToolsDriverId, this);
-            if (!actualVersion.isEmpty() && !"Unknown".equals(actualVersion)) {
-                drivers.setDriverById(envVars, imageFs, adrenoToolsDriverId);
-            }
-        }
-        if (actualVersion.isEmpty() || "Unknown".equals(actualVersion)) {
-            if (!"System".equalsIgnoreCase(adrenoToolsDriverId)) {
-                Log.w("GraphicsDriverExtraction", "Using system Vulkan because driver is unavailable: " + adrenoToolsDriverId);
-            }
-            actualVersion = GPUInformation.getVulkanVersion("System", this);
-        }
-        String vulkanVersion = graphicsDriverConfig.get("vulkanVersion");
-        String[] versionParts = actualVersion.split("\\.", -1);
-        envVars.put("WRAPPER_VK_VERSION", vulkanVersion + "." + (versionParts.length == 3 ? versionParts[2] : "0"));
-
-        String blacklistedExtensions = graphicsDriverConfig.get("blacklistedExtensions");
-        envVars.put("WRAPPER_EXTENSION_BLACKLIST", blacklistedExtensions);
-
-        String gpuName = graphicsDriverConfig.get("gpuName");
-        String dxvkVersion = dxwrapperConfig.get("version");
-        if (!gpuName.equals("Device") && !dxvkVersion.equals("1.11.1-sarek")) {
-            envVars.put("WRAPPER_DEVICE_NAME", gpuName);
-            envVars.put("WRAPPER_DEVICE_ID", WineD3DConfigDialog.getDeviceIdFromGPUName(this, gpuName));
-            envVars.put("WRAPPER_VENDOR_ID", WineD3DConfigDialog.getVendorIdFromGPUName(this, gpuName));
-        }
-
-        String maxDeviceMemory = graphicsDriverConfig.get("maxDeviceMemory");
-        if (maxDeviceMemory != null && Integer.parseInt(maxDeviceMemory) > 0)
-            envVars.put("WRAPPER_VMEM_MAX_SIZE", maxDeviceMemory);
-
-        String presentMode = graphicsDriverConfig.get("presentMode");
-        if (presentMode.contains("immediate")) {
-            envVars.put("WRAPPER_MAX_IMAGE_COUNT", "1");
-        }
-        envVars.put("MESA_VK_WSI_PRESENT_MODE", presentMode);
-
-        String resourceType = graphicsDriverConfig.get("resourceType");
-        envVars.put("WRAPPER_RESOURCE_TYPE", resourceType);
-
-        String syncFrame = graphicsDriverConfig.get("syncFrame");
-        if (syncFrame.equals("1"))
-            envVars.put("MESA_VK_WSI_DEBUG", "forcesync");
-
-        String disablePresentWait = graphicsDriverConfig.get("disablePresentWait");
-        envVars.put("WRAPPER_DISABLE_PRESENT_WAIT", disablePresentWait);
-
-        String bcnEmulation = graphicsDriverConfig.get("bcnEmulation");
-        String bcnEmulationType = graphicsDriverConfig.get("bcnEmulationType");
-
-        switch (bcnEmulation) {
-            case "auto" -> {
-                if (bcnEmulationType.equals("compute") && GPUInformation.getVendorID(null, null) != 0x5143) {
-                    envVars.put("ENABLE_BCN_COMPUTE", "1");
-                    envVars.put("BCN_COMPUTE_AUTO", "1");
-                }
-                envVars.put("WRAPPER_EMULATE_BCN", "3");
-            }
-            case "full" -> {
-                if (bcnEmulationType.equals("compute") && GPUInformation.getVendorID(null, null) != 0x5143) {
-                    envVars.put("ENABLE_BCN_COMPUTE", "1");
-                    envVars.put("BCN_COMPUTE_AUTO", "0");
-                }
-                envVars.put("WRAPPER_EMULATE_BCN", "2");
-            }
-            case "none" -> envVars.put("WRAPPER_EMULATE_BCN", "0");
-            default -> envVars.put("WRAPPER_EMULATE_BCN", "1");
-        }
-
-        String bcnEmulationCache = graphicsDriverConfig.get("bcnEmulationCache");
-        envVars.put("WRAPPER_USE_BCN_CACHE", bcnEmulationCache);
-
         if (xServer.getSurfaceFormat() == Drawable.HAL_PIXEL_FORMAT_RGBA_8888) {
             envVars.put("WRAPPER_SURFACE_FORMAT", "rgba8");
-        }
-
-        if (!vkbasaltConfig.isEmpty()) {
-            envVars.put("ENABLE_VKBASALT", "1");
-            envVars.put("VKBASALT_CONFIG", vkbasaltConfig);
         }
     }
 

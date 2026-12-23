@@ -581,9 +581,6 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         execEnvVars.put("XDG_CONFIG_DIRS", rootDir.getPath() + "/usr/etc/xdg");
         execEnvVars.put("GST_PLUGIN_PATH", rootDir.getPath() + "/usr/lib/gstreamer-1.0");
         execEnvVars.put("FONTCONFIG_PATH", rootDir.getPath() + "/usr/etc/fonts");
-        execEnvVars.put("VK_LAYER_PATH", rootDir.getPath() + "/usr/share/vulkan/implicit_layer.d" + ":" + rootDir.getPath() + "/usr/share/vulkan/explicit_layer.d");
-        execEnvVars.put("WRAPPER_LAYER_PATH", rootDir.getPath() + "/usr/lib");
-        execEnvVars.put("WRAPPER_CACHE_PATH", rootDir.getPath() + "/usr/var/cache");
         execEnvVars.put("WINE_NO_DUPLICATE_EXPLORER", "1");
         execEnvVars.put("PREFIX", rootDir.getPath() + "/usr");
         execEnvVars.put("DISPLAY", ":0");
@@ -821,8 +818,7 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
                 + " WINLOADER=" + execEnvVars.get("WINLOADER")
                 + " PROTON_NO_NTSYNC=" + execEnvVars.get("PROTON_NO_NTSYNC")
                 + " WINE_FORCE_SSBS=" + execEnvVars.get("WINE_FORCE_SSBS")
-                + " VK_ICD_FILENAMES=" + execEnvVars.get("VK_ICD_FILENAMES")
-                + " VK_DRIVER_FILES=" + execEnvVars.get("VK_DRIVER_FILES")
+                + " VULKAN=stripped(fd49-r29)"
                 + " LD_PRELOAD=" + execEnvVars.get("LD_PRELOAD"));
         try {
             File xdir = new File(rootDir, "usr/tmp/.X11-unix");

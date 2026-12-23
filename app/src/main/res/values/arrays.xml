@@ -27,7 +27,6 @@
     </string-array>
     <string-array name="wrapper_graphics_driver_version_entries">
         <item>System</item>
-        <item>turnip27.0.0</item>
     </string-array>
     <string-array name="audio_driver_entries">
         <item>Alsa-Oboe</item>
