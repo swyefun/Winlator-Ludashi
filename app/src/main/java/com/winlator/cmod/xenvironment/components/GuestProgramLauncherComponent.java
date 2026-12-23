@@ -214,14 +214,16 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
             }
         }
 
-        // fd49-r30: Cortex-A53 (ARMv8.0-A) has no LSE atomics, but FEXCore's
+        // fd49-r31: Cortex-A53 (ARMv8.0-A) has no LSE atomics, but FEXCore's
         // prebuilt libarm64ecfex.dll / libwow64fex.dll contain casal/ldaddal/
-        // caspal/swpal, which raise SIGILL on this device. Re-extract the
-        // bundled copy patched to LL/SC stubs whenever the revision marker
-        // is absent, independent of the user's FEXCore profile selection.
+        // caspal/swpal, which raise SIGILL on this device. The r30 stubs had
+        // register/retry bugs (clobbered CAS expected value and skipped the
+        // high-word CASP compare); r31 re-extracts DLLs rebuilt from
+        // /tmp/patch_lse2.py (validated against LSE semantics for all 305
+        // sites with forced LL/SC retries) whenever the marker differs.
         boolean arm64ec = wineInfo != null && wineInfo.isArm64EC();
         boolean lseFixMissing = arm64ec
-                && !"2611-lsefix".equals(container.getExtra("fexcoreLseFixRevision"));
+                && !"2611-lsefix2".equals(container.getExtra("fexcoreLseFixRevision"));
         if (lseFixMissing) {
             boolean applied = TarCompressorUtils.extract(
                     TarCompressorUtils.Type.ZSTD,
@@ -229,9 +231,9 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
                     "fexcore/fexcore-2611.tzst",
                     rootDir);
             if (applied) {
-                container.putExtra("fexcoreLseFixRevision", "2611-lsefix");
+                container.putExtra("fexcoreLseFixRevision", "2611-lsefix2");
                 containerDataChanged = true;
-                Log.i("GuestProgramLauncherComponent", "Applied ARMv8.0 LSE-safe FEXCore DLLs (2611-lsefix)");
+                Log.i("GuestProgramLauncherComponent", "Applied ARMv8.0 LSE-safe FEXCore DLLs (2611-lsefix2)");
             } else {
                 Log.e("GuestProgramLauncherComponent", "Unable to apply ARMv8.0 LSE-safe FEXCore DLLs");
             }
@@ -789,10 +791,10 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         else {
             if (wineInfo.isArm64EC()) {
                 command = winePath + "/" + guestExecutable;
-                if (emulator.toLowerCase().equals("fexcore"))
-                    execEnvVars.put("HODLL", "libwow64fex.dll");
-                else
-                    execEnvVars.put("HODLL", "wowbox64.dll");
+                // fd49-r31: WOWBox64 0.4.4 crashes in its BTCpu setup for 32-bit
+                // x86 games (lib+0x275c, read at 0xB4); always use the patched
+                // ARMv8.0-safe FEXCore WOW64 backend instead.
+                execEnvVars.put("HODLL", "libwow64fex.dll");
             } else
                 command = imageFs.getBinDir() + "/box64 " + guestExecutable;
         }
