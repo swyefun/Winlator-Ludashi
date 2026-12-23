@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 public abstract class ImageFsInstaller {
-    public static final byte LATEST_VERSION = 25;
+    public static final byte LATEST_VERSION = 26;
     
     public abstract interface onInstallationFinish {
         public void call();

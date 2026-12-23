@@ -223,8 +223,8 @@ android {
         // We’re preserving Winlator’s request to keep targetSdkVersion at 28
         targetSdkVersion 28
 
-        versionCode 93
-        versionName "5.0-fd49-r26"
+        versionCode 94
+        versionName "5.0-fd49-r27"
 
         // Signed provenance for the Actions updater; local builds have no CI identity.
         def ciBranch = System.getenv("GITHUB_REF_NAME") ?: ""
