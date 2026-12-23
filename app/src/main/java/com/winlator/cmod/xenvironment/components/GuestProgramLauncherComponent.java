@@ -213,6 +213,29 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
                 Log.e("GuestProgramLauncherComponent", "Unable to apply FEXCore version " + fexcoreVersion);
             }
         }
+
+        // fd49-r30: Cortex-A53 (ARMv8.0-A) has no LSE atomics, but FEXCore's
+        // prebuilt libarm64ecfex.dll / libwow64fex.dll contain casal/ldaddal/
+        // caspal/swpal, which raise SIGILL on this device. Re-extract the
+        // bundled copy patched to LL/SC stubs whenever the revision marker
+        // is absent, independent of the user's FEXCore profile selection.
+        boolean arm64ec = wineInfo != null && wineInfo.isArm64EC();
+        boolean lseFixMissing = arm64ec
+                && !"2611-lsefix".equals(container.getExtra("fexcoreLseFixRevision"));
+        if (lseFixMissing) {
+            boolean applied = TarCompressorUtils.extract(
+                    TarCompressorUtils.Type.ZSTD,
+                    context,
+                    "fexcore/fexcore-2611.tzst",
+                    rootDir);
+            if (applied) {
+                container.putExtra("fexcoreLseFixRevision", "2611-lsefix");
+                containerDataChanged = true;
+                Log.i("GuestProgramLauncherComponent", "Applied ARMv8.0 LSE-safe FEXCore DLLs (2611-lsefix)");
+            } else {
+                Log.e("GuestProgramLauncherComponent", "Unable to apply ARMv8.0 LSE-safe FEXCore DLLs");
+            }
+        }
         if (containerDataChanged) container.saveData();
     }
 
