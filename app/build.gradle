@@ -48,9 +48,9 @@ tasks.register("downloadProton") {
     File protonARM64EC = new File(assetDir, "proton-11.0-7-arm64ec.tar.zst")
     File staleProtonARM64EC = new File(assetDir, "proton-9.0-arm64ec.tar.zst")
     // The .wcp release is a Zstandard tar archive. Keep the bundled name aligned with wine_entries.
-    String protonURL = "https://github.com/swyefun/wine-proton-builder/releases/download/proton-11.0-7-a27-auto-20261222/proton-11.0-7-a27-arm64ec.wcp"
-    String protonSHA256 = "27b2fe4d90b02ff722c0517897fd041e8ac7950932a7c2ee149ca825a858e47c"
-    long protonSize = 122147989L
+    String protonURL = "https://github.com/swyefun/wl-fd49-build/releases/download/proton-w3dnull1/proton-11.0-7-arm64ec.tar.zst"
+    String protonSHA256 = "8c60e7cdec7e5f712e41810ed55b9e81abcf687c1994c5912692cb7d3e8e7832"
+    long protonSize = 122151284L
 
     def fileSHA256 = { File file ->
         MessageDigest digest = MessageDigest.getInstance("SHA-256")
@@ -223,8 +223,8 @@ android {
         // We’re preserving Winlator’s request to keep targetSdkVersion at 28
         targetSdkVersion 28
 
-        versionCode 98
-        versionName "5.0-fd49-r31"
+        versionCode 99
+        versionName "5.0-fd49-r32"
 
         // Signed provenance for the Actions updater; local builds have no CI identity.
         def ciBranch = System.getenv("GITHUB_REF_NAME") ?: ""

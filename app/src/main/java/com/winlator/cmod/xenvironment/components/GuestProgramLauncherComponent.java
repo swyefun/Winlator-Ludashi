@@ -536,7 +536,7 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
     }
 
     private static final Object PROTON_REFRESH_LOCK = new Object();
-    private static final String PROTON_A27_STAMP = "a27-api27";
+    private static final String PROTON_A27_STAMP = "a27-api27-w3dnull1";
 
     private void refreshBundledProtonIfNeeded(Context context, ImageFs imageFs) {
         File protonDir = new File(imageFs.getRootDir(), "opt/proton-11.0-7-arm64ec");
