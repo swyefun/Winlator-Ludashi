@@ -221,7 +221,7 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         // marker differs.
         boolean arm64ec = wineInfo != null && wineInfo.isArm64EC();
         boolean lseFixMissing = arm64ec
-                && !"2611-lsefix3".equals(container.getExtra("fexcoreLseFixRevision"));
+                && !"2611-armv80".equals(container.getExtra("fexcoreLseFixRevision"));
         if (lseFixMissing) {
             boolean applied = TarCompressorUtils.extract(
                     TarCompressorUtils.Type.ZSTD,
@@ -229,9 +229,9 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
                     "fexcore/fexcore-2611.tzst",
                     rootDir);
             if (applied) {
-                container.putExtra("fexcoreLseFixRevision", "2611-lsefix3");
+                container.putExtra("fexcoreLseFixRevision", "2611-armv80");
                 containerDataChanged = true;
-                Log.i("GuestProgramLauncherComponent", "Applied ARMv8.0 LSE+LDAPR-safe FEXCore DLLs (2611-lsefix3)");
+                Log.i("GuestProgramLauncherComponent", "Applied ARMv8.0 baseline FEXCore DLLs built with TUNE_CPU=none (2611-armv80)");
             } else {
                 Log.e("GuestProgramLauncherComponent", "Unable to apply ARMv8.0 LSE+LDAPR-safe FEXCore DLLs");
             }
