@@ -214,16 +214,14 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
             }
         }
 
-        // fd49-r31: Cortex-A53 (ARMv8.0-A) has no LSE atomics, but FEXCore's
-        // prebuilt libarm64ecfex.dll / libwow64fex.dll contain casal/ldaddal/
-        // caspal/swpal, which raise SIGILL on this device. The r30 stubs had
-        // register/retry bugs (clobbered CAS expected value and skipped the
-        // high-word CASP compare); r31 re-extracts DLLs rebuilt from
-        // /tmp/patch_lse2.py (validated against LSE semantics for all 305
-        // sites with forced LL/SC retries) whenever the marker differs.
+        // fd49-r33: ARMv8.0 also lacks LDAPR/LDAPRB (ARMv8.3-RCPC); FEXCore's
+        // prebuilt libarm64ecfex.dll / libwow64fex.dll used them on atomic
+        // paths and raised SIGILL (0xc000001d) under Unity. Patch every LDAPR*
+        // to the equivalent/stronger ARMv8.0 LDAR* and re-extract when the
+        // marker differs.
         boolean arm64ec = wineInfo != null && wineInfo.isArm64EC();
         boolean lseFixMissing = arm64ec
-                && !"2611-lsefix2".equals(container.getExtra("fexcoreLseFixRevision"));
+                && !"2611-lsefix3".equals(container.getExtra("fexcoreLseFixRevision"));
         if (lseFixMissing) {
             boolean applied = TarCompressorUtils.extract(
                     TarCompressorUtils.Type.ZSTD,
@@ -231,11 +229,11 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
                     "fexcore/fexcore-2611.tzst",
                     rootDir);
             if (applied) {
-                container.putExtra("fexcoreLseFixRevision", "2611-lsefix2");
+                container.putExtra("fexcoreLseFixRevision", "2611-lsefix3");
                 containerDataChanged = true;
-                Log.i("GuestProgramLauncherComponent", "Applied ARMv8.0 LSE-safe FEXCore DLLs (2611-lsefix2)");
+                Log.i("GuestProgramLauncherComponent", "Applied ARMv8.0 LSE+LDAPR-safe FEXCore DLLs (2611-lsefix3)");
             } else {
-                Log.e("GuestProgramLauncherComponent", "Unable to apply ARMv8.0 LSE-safe FEXCore DLLs");
+                Log.e("GuestProgramLauncherComponent", "Unable to apply ARMv8.0 LSE+LDAPR-safe FEXCore DLLs");
             }
         }
         if (containerDataChanged) container.saveData();
