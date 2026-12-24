@@ -29,6 +29,8 @@ import java.util.Locale;
 public class FEXCorePresetManager {
     public static EnvVars getEnvVars(Context context, String id) {
         EnvVars envVars = new EnvVars();
+        // fd49-r35: hide CPUID leaf 1 ECX[31] hypervisor bit (same behavior as GameSir's "hide hypervisor" option)
+        envVars.put("FEX_HIDEHYPERVISORBIT", "1");
 
         if (id.equals(FEXCorePreset.STABILITY)) {
             envVars.put("FEX_TSOENABLED", "1");
