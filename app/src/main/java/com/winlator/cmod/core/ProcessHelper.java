@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.concurrent.Executors;
 
 public abstract class ProcessHelper {
-    public static final boolean PRINT_DEBUG = true; // FIXME change to false
+    public static final boolean PRINT_DEBUG = false; // fd49-r36: no per-line stdout/logcat tee
     private static final ArrayList<Callback<String>> debugCallbacks = new ArrayList<>();
     private static final byte SIGCONT = 18;
     private static final byte SIGSTOP = 19;
@@ -125,8 +125,10 @@ public abstract class ProcessHelper {
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    if (PRINT_DEBUG) System.out.println(line);
-                    try { DiagLog.i("WineOutput", line == null ? "null" : line); } catch (Throwable ignored) {}
+                    // fd49-r36: only forward to explicitly registered UI/log callbacks.
+                    // Do not tee every Wine stderr line to System.out/logcat/DiagLog: the
+                    // synchronous logging blocked this reader thread and backed up the
+                    // 64KB stderr pipe into the game process.
                     synchronized (debugCallbacks) {
                         if (!debugCallbacks.isEmpty()) {
                             for (Callback<String> callback : debugCallbacks) callback.call(line);

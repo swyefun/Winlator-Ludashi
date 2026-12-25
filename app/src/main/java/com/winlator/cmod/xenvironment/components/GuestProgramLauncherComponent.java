@@ -811,20 +811,16 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         // fd49-r5: force Wine diagnostics on (container defaults may carry WINEDEBUG=-all,
         // which hid the winex11 / XOpenDisplay failure from fd49-r3's run).
         String previousWineDebug = execEnvVars.get("WINEDEBUG");
-        // fd49-r12: honor the user's "Wine debug channels" selection from Settings instead of
-        // overwriting it; just append the channels this investigation needs. Plain "+module"
-        // (trace class) is dropped because it floods the finite wine-log export buffer; the
-        // forced "warn+module" below still prints ntdll's unixlib load failures.
+        // fd49-r36: stop forcing err+all/+seh etc. The forced +seh made every FEX SIGBUS
+        // emit a trace line per fault; the tee'd stderr reader filled the 64KB pipe and
+        // blocked the game in write(2). Default to silent (-all) and only honor the user's
+        // explicit "Wine debug channels" selection from Settings.
         String uiWineDebug = "-all";
         if (previousWineDebug != null) {
             String v = previousWineDebug.trim();
-            if (!v.isEmpty() && !v.equals("-all")) {
-                v = v.replace(",+module", "").replace("+module,", "");
-                if (v.equals("+module")) v = "";
-                if (!v.isEmpty()) uiWineDebug = v;
-            }
+            if (!v.isEmpty()) uiWineDebug = v;
         }
-        execEnvVars.put("WINEDEBUG", uiWineDebug + ",err+all,warn+module,+winediag,+x11drv,+loaddll,+seh");
+        execEnvVars.put("WINEDEBUG", uiWineDebug);
         // fd49-r6: let libapi28compat write Wine-process probes (DISPLAY/TMPDIR/connect/XOpenDisplay) here.
         execEnvVars.put("WL_DIAG_FILE", com.winlator.cmod.core.DiagLog.getPath());
         patchLibxcbConnectSymbol(rootDir);
